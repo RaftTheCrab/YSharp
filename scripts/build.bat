@@ -16,6 +16,8 @@ cl /nologo /std:c++20 /EHsc /W4 /I compiler\bootstrap\libysc ^
     compiler\bootstrap\libysc\diag.cpp ^
     compiler\bootstrap\libysc\lexer.cpp ^
     compiler\bootstrap\libysc\parser.cpp ^
+    compiler\bootstrap\libysc\c_interop.cpp ^
+    compiler\bootstrap\libysc\generics.cpp ^
     compiler\bootstrap\libysc\sema.cpp ^
     compiler\bootstrap\libysc\codegen_c.cpp ^
     /Fo:build\ /Fe:build\ysc.exe || exit /b 1
