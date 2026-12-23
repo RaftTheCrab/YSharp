@@ -71,6 +71,46 @@ void Parser::sync_stmt() {
     match(TokenKind::Semicolon);
 }
 
+size_t Parser::skip_type_tokens(size_t look) const {
+    size_t pos = pos_ + look;
+    if (pos >= tokens_.size()) return look;
+    bool is_ptr = tokens_[pos].kind == TokenKind::KwPtr &&
+                  pos + 1 < tokens_.size() && tokens_[pos + 1].kind == TokenKind::Lt;
+    ++pos;
+    if (is_ptr) {
+        int depth = 0;
+        while (pos < tokens_.size()) {
+            TokenKind k = tokens_[pos].kind;
+            if (k == TokenKind::Lt) {
+                ++depth;
+            } else if (k == TokenKind::Gt) {
+                --depth;
+                if (depth == 0) { ++pos; break; }
+            } else if (k == TokenKind::Eof) {
+                break;
+            }
+            ++pos;
+        }
+    }
+    return pos - pos_;
+}
+
+std::string Parser::parse_base_type() {
+    if (match(TokenKind::KwPtr)) {
+        expect(TokenKind::Lt, "'<'");
+        std::string ty = "ptr<" + parse_base_type() + ">";
+        expect(TokenKind::Gt, "'>'");
+        return ty;
+    }
+    return std::string(expect(TokenKind::Ident, "type").text);
+}
+
+std::string Parser::parse_type() {
+    std::string ty = parse_base_type();
+    if (match(TokenKind::Question)) ty += "?";
+    return ty;
+}
+
 Program Parser::parse_program() {
     Program prog;
     while (peek().kind != TokenKind::Eof) {
@@ -87,27 +127,26 @@ Program Parser::parse_program() {
             GlobalDecl g;
             g.span = advance().span;
             g.is_const = true;
-            g.type = std::string(expect(TokenKind::Ident, "type").text);
+            g.type = parse_type();
             g.name = std::string(expect(TokenKind::Ident, "constant name").text);
             expect(TokenKind::Assign, "'='");
             g.init = parse_expr();
             expect(TokenKind::Semicolon, "';'");
             prog.globals.push_back(std::move(g));
-        } else if (peek().kind == TokenKind::Ident) {
+        } else if (peek().kind == TokenKind::Ident || peek().kind == TokenKind::KwPtr) {
             // Distinguish top-level variable declaration (rejected by S7) from function decl.
-            size_t look = 1;
+            size_t look = skip_type_tokens(0);
             if (peek(look).kind == TokenKind::Question) ++look;
             if (peek(look).kind == TokenKind::Bang) {
                 ++look;
-                if (peek(look).kind == TokenKind::Ident) ++look;
+                look = skip_type_tokens(look);
                 if (peek(look).kind == TokenKind::Question) ++look;
             }
             if (peek(look).kind == TokenKind::Ident &&
                 (peek(look + 1).kind == TokenKind::Assign || peek(look + 1).kind == TokenKind::Semicolon)) {
                 GlobalDecl g;
                 g.is_const = false;
-                g.type = std::string(advance().text);
-                if (match(TokenKind::Question)) g.type += "?";
+                g.type = parse_type();
                 const Token& vname = expect(TokenKind::Ident, "variable name");
                 g.name = std::string(vname.text);
                 g.span = vname.span;
@@ -142,10 +181,10 @@ EnumDecl Parser::parse_enum(bool is_copy) {
         if (match(TokenKind::LParen)) {
             if (peek().kind != TokenKind::RParen) {
                 while (true) {
-                    const Token& ptype = expect(TokenKind::Ident, "payload type");
+                    std::string pt = parse_base_type();
                     // Optional payload field name (e.g. `Circle(int radius)`).
                     if (peek().kind == TokenKind::Ident) advance();
-                    v.payload_types.push_back(std::string(ptype.text));
+                    v.payload_types.push_back(std::move(pt));
                     if (!match(TokenKind::Comma)) break;
                 }
             }
@@ -168,10 +207,10 @@ StructDecl Parser::parse_struct(bool is_copy) {
 
     expect(TokenKind::LBrace, "'{'");
     while (peek().kind != TokenKind::RBrace && peek().kind != TokenKind::Eof) {
-        const Token& ftype = expect(TokenKind::Ident, "field type");
+        std::string ftype = parse_type();
         const Token& fname = expect(TokenKind::Ident, "field name");
         expect(TokenKind::Semicolon, "';'");
-        sd.fields.push_back({std::string(ftype.text), std::string(fname.text), fname.span});
+        sd.fields.push_back({std::move(ftype), std::string(fname.text), fname.span});
     }
     expect(TokenKind::RBrace, "'}'");
     return sd;
@@ -194,14 +233,10 @@ ImplDecl Parser::parse_impl() {
 FnDecl Parser::parse_fn(const std::string& owner_type) {
     FnDecl fn;
     fn.owner_type = owner_type;
-    const Token& ret = expect(TokenKind::Ident, "return type");
-    std::string ret_type = std::string(ret.text);
-    if (match(TokenKind::Question)) ret_type += "?";
+    std::string ret_type = parse_type();
     if (match(TokenKind::Bang)) {
-        const Token& err = expect(TokenKind::Ident, "error type");
         ret_type += "!";
-        ret_type += err.text;
-        if (match(TokenKind::Question)) ret_type += "?";
+        ret_type += parse_type();
     }
     const Token& name = expect(TokenKind::Ident, "function name");
     fn.return_type = std::move(ret_type);
@@ -219,9 +254,7 @@ FnDecl Parser::parse_fn(const std::string& owner_type) {
                 const Token& self_tok = advance();
                 fn.params.push_back({mode, owner_type, "self", self_tok.span});
             } else {
-                const Token& ptype = expect(TokenKind::Ident, "parameter type");
-                std::string pt = std::string(ptype.text);
-                if (match(TokenKind::Question)) pt += "?";
+                std::string pt = parse_type();
                 const Token& pname = expect(TokenKind::Ident, "parameter name");
                 fn.params.push_back({mode, std::move(pt), std::string(pname.text), pname.span});
             }
@@ -350,6 +383,14 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         return s;
     }
 
+    if (match(TokenKind::KwUnsafe)) {
+        auto s = std::make_unique<Stmt>();
+        s->kind = Stmt::Kind::Unsafe;
+        s->span = tokens_[pos_ - 1].span;
+        s->body = parse_block();
+        return s;
+    }
+
     if (match(TokenKind::KwFor)) {
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Kind::ForRange;
@@ -370,13 +411,19 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
     bool is_array_decl = (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::LBracket &&
                           peek(2).kind == TokenKind::IntLit && peek(3).kind == TokenKind::RBracket &&
                           peek(4).kind == TokenKind::Ident);
-    if (peek().kind == TokenKind::KwConst || is_opt_decl || is_array_decl ||
+    bool is_ptr_decl = false;
+    if (peek().kind == TokenKind::KwPtr) {
+        size_t after = skip_type_tokens(0);
+        TokenKind k = peek(after).kind;
+        is_ptr_decl = (k == TokenKind::Question || k == TokenKind::Ident || k == TokenKind::LBracket);
+    }
+    if (peek().kind == TokenKind::KwConst || is_opt_decl || is_array_decl || is_ptr_decl ||
         (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Ident)) {
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Kind::VarDecl;
         s->span = peek().span;
         if (match(TokenKind::KwConst)) s->is_const = true;
-        s->type = std::string(expect(TokenKind::Ident, "type").text);
+        s->type = parse_base_type();
         if (match(TokenKind::Question)) {
             s->type += "?";
         } else if (match(TokenKind::LBracket)) {
@@ -449,6 +496,24 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         s->expr = parse_expr();
         expect(TokenKind::Semicolon, "';'");
         return s;
+    }
+
+    // Pointer store: *<expr> = <value>;
+    if (peek().kind == TokenKind::Star) {
+        size_t save = pos_;
+        SourceSpan sp = advance().span;
+        auto target = parse_postfix();
+        if (target && peek().kind == TokenKind::Assign) {
+            auto s = std::make_unique<Stmt>();
+            s->kind = Stmt::Kind::DerefAssign;
+            s->span = sp;
+            s->expr = std::move(target);
+            advance(); // '='
+            s->value = parse_expr();
+            expect(TokenKind::Semicolon, "';'");
+            return s;
+        }
+        pos_ = save;
     }
 
     auto expr = parse_expr();
@@ -643,6 +708,30 @@ std::unique_ptr<Expr> Parser::parse_primary() {
         e->bool_val = (t.kind == TokenKind::KwTrue);
         return e;
     }
+    if (t.kind == TokenKind::KwPtr) {
+        advance();
+        expect(TokenKind::Lt, "'<'");
+        std::string ty = "ptr<" + parse_base_type() + ">";
+        expect(TokenKind::Gt, "'>'");
+        expect(TokenKind::LParen, "'('");
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::Call;
+        e->span = t.span;
+        e->name = std::move(ty);
+        if (peek().kind != TokenKind::RParen) {
+            while (true) {
+                PassMode mode = PassMode::Borrow;
+                SourceSpan arg_span = peek().span;
+                if (match(TokenKind::KwMut)) mode = PassMode::Mut;
+                else if (match(TokenKind::KwTake)) mode = PassMode::Take;
+                auto arg = parse_expr();
+                if (arg) e->args.push_back({mode, arg_span, std::move(arg)});
+                if (!match(TokenKind::Comma)) break;
+            }
+        }
+        expect(TokenKind::RParen, "')'");
+        return e;
+    }
     if (t.kind == TokenKind::Ident) {
         advance();
         if (match(TokenKind::LParen)) {
@@ -712,6 +801,16 @@ std::unique_ptr<Expr> Parser::parse_primary() {
         e->kind = Expr::Kind::Unary;
         e->span = t.span;
         e->op = std::string(t.text);
+        e->rhs = std::move(operand);
+        return e;
+    }
+    if (t.kind == TokenKind::Star || t.kind == TokenKind::Amp) {
+        advance();
+        auto operand = parse_postfix();
+        if (!operand) return nullptr;
+        auto e = std::make_unique<Expr>();
+        e->kind = (t.kind == TokenKind::Star) ? Expr::Kind::Deref : Expr::Kind::AddrOf;
+        e->span = t.span;
         e->rhs = std::move(operand);
         return e;
     }

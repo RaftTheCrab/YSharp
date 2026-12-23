@@ -1,0 +1,7 @@
+// expect_error: E0501
+int main() {
+    int x = 1;
+    ptr<int> p = &x;
+    int64 addr = int64(p);
+    return 0;
+}

@@ -30,15 +30,25 @@ static std::string res_err(const std::string& t) {
     return t.substr(t.find('!') + 1);
 }
 
+static bool is_ptr_type(const std::string& t) {
+    return t.size() > 5 && t.compare(0, 4, "ptr<") == 0 && t.back() == '>';
+}
+
+static std::string ptr_inner(const std::string& t) {
+    return t.substr(4, t.size() - 5);
+}
+
 static std::string type_slug(const std::string& t) {
     if (is_res(t)) return "res_" + type_slug(res_ok(t)) + "_" + type_slug(res_err(t));
     if (!t.empty() && t.back() == '?') return "opt_" + type_slug(t.substr(0, t.size() - 1));
+    if (is_ptr_type(t)) return "ptr_" + type_slug(ptr_inner(t));
     return t;
 }
 
 static std::string map_type(const std::string& t) {
     if (is_res(t)) return "ys_" + type_slug(t);
     if (!t.empty() && t.back() == '?') return "ys_opt_" + type_slug(t.substr(0, t.size() - 1));
+    if (is_ptr_type(t)) return map_type(ptr_inner(t)) + "*";
     if (t == "int" || t == "int32") return "int32_t";
     if (t == "int8") return "int8_t";
     if (t == "int16") return "int16_t";
@@ -270,10 +280,16 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
             break;
         case Expr::Kind::Index:
             emit_expr(out, *e.lhs, ctx);
-            out << "[ys_bounds_check((size_t)(";
-            emit_expr(out, *e.rhs, ctx);
-            out << "), " << e.int_val << ", \""
-                << escape_line_path(e.span.file) << "\", " << e.span.line << ")]";
+            if (e.int_val < 0) {
+                out << "[";
+                emit_expr(out, *e.rhs, ctx);
+                out << "]";
+            } else {
+                out << "[ys_bounds_check((size_t)(";
+                emit_expr(out, *e.rhs, ctx);
+                out << "), " << e.int_val << ", \""
+                    << escape_line_path(e.span.file) << "\", " << e.span.line << ")]";
+            }
             break;
         case Expr::Kind::FieldAccess:
             if (e.lhs->kind == Expr::Kind::Var && ctx.mut_params.count(e.lhs->name)) {
@@ -344,6 +360,36 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
                 out << ")";
             }
             break;
+        case Expr::Kind::AddrOf:
+            out << "(&";
+            emit_expr(out, *e.rhs, ctx);
+            out << ")";
+            break;
+        case Expr::Kind::Deref:
+            out << "(*";
+            emit_expr(out, *e.rhs, ctx);
+            out << ")";
+            break;
+        case Expr::Kind::AssocCall: {
+            out << "ys_" << e.name << "_" << e.variant << "(";
+            for (size_t i = 0; i < e.args.size(); ++i) {
+                if (i > 0) out << ", ";
+                const CallArg& arg = e.args[i];
+                if (arg.mode == PassMode::Mut) {
+                    if (arg.value->kind == Expr::Kind::Var && ctx.mut_params.count(arg.value->name)) {
+                        out << arg.value->name;
+                    } else {
+                        out << "&(";
+                        emit_expr(out, *arg.value, ctx);
+                        out << ")";
+                    }
+                } else {
+                    emit_expr(out, *arg.value, ctx);
+                }
+            }
+            out << ")";
+            break;
+        }
         case Expr::Kind::MethodCall: {
             PassMode self_mode = static_cast<PassMode>(e.int_val);
             out << "ys_" << e.resolved_type << "_" << e.name << "(";
@@ -621,6 +667,19 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
         case Stmt::Kind::Continue:
             body << "continue;\n";
             break;
+        case Stmt::Kind::Unsafe:
+            body << "{\n";
+            for (const auto& child : s.body) emit_stmt(body, *child, depth + 1, ctx);
+            emit_indent(body, depth);
+            body << "}\n";
+            break;
+        case Stmt::Kind::DerefAssign:
+            body << "(*";
+            emit_expr(body, *s.expr, ctx);
+            body << ") = ";
+            emit_expr(body, *s.value, ctx);
+            body << ";\n";
+            break;
         case Stmt::Kind::ExprStmt:
             if (s.expr && s.expr->kind == Expr::Kind::Try && res_ok(s.expr->name) == "void") {
                 std::ostringstream dummy;
@@ -684,6 +743,7 @@ static void collect_types_stmt(const Stmt& s, std::unordered_set<std::string>& o
     if (s.expr) collect_types_expr(*s.expr, opts, results);
     if (s.index_expr) collect_types_expr(*s.index_expr, opts, results);
     if (s.end_expr) collect_types_expr(*s.end_expr, opts, results);
+    if (s.value) collect_types_expr(*s.value, opts, results);
     for (const auto& c : s.body) collect_types_stmt(*c, opts, results);
     for (const auto& c : s.else_body) collect_types_stmt(*c, opts, results);
     for (const auto& a : s.arms) for (const auto& c : a.body) collect_types_stmt(*c, opts, results);

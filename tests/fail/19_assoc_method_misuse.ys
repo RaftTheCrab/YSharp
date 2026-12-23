@@ -1,0 +1,19 @@
+// expect_error: E0203
+struct Counter {
+    int value;
+}
+
+impl Counter {
+    Counter new(int v) {
+        return { value: v };
+    }
+
+    int get(self) {
+        return self.value;
+    }
+}
+
+int main() {
+    Counter c = Counter.new(1);
+    return Counter.get(c);
+}

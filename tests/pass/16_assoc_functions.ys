@@ -1,0 +1,41 @@
+// expect_exit: 42
+struct Point {
+    int x;
+    int y;
+}
+
+impl Point {
+    Point new(int x, int y) {
+        return { x: x, y: y };
+    }
+
+    Point origin() {
+        return { x: 0, y: 0 };
+    }
+
+    int sum(self) {
+        return self.x + self.y;
+    }
+}
+
+copy enum Color {
+    Red,
+    Green,
+}
+
+impl Color {
+    Color primary() {
+        return Color.Red;
+    }
+}
+
+int main() {
+    Point p = Point.new(40, 2);
+    Point o = Point.origin();
+    Color c = Color.primary();
+    match c {
+        Red => return p.sum() + o.sum();
+        Green => return 0;
+    }
+    return 0;
+}

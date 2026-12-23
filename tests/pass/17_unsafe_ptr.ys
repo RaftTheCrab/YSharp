@@ -1,0 +1,31 @@
+// expect_exit: 42
+int read(ptr<int> p) {
+    unsafe {
+        return *p;
+    }
+}
+
+void write(ptr<int> p, int v) {
+    unsafe {
+        *p = v;
+    }
+}
+
+int main() {
+    int x = 40;
+    ptr<int> p = &x;
+    write(p, read(p) + 2);
+    int[3] vals = [10, 20, 30];
+    ptr<int> q = &vals[0];
+    int total = 0;
+    unsafe {
+        total = q[1] + q[2];
+        int64 addr = int64(q);
+        ptr<int> r = ptr<int>(addr);
+        println(r[0]);
+    }
+    if x == 42 && total == 50 {
+        return x;
+    }
+    return 0;
+}

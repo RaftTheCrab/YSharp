@@ -22,6 +22,7 @@ struct FnSig {
     std::string return_type;
     std::vector<PassMode> param_modes;
     std::vector<std::string> param_types;
+    bool is_instance = false;
 };
 
 using Scope = std::unordered_map<std::string, VarInfo>;
@@ -46,6 +47,14 @@ static std::string result_ok(const std::string& type) {
 static std::string result_err(const std::string& type) {
     size_t pos = type.find('!');
     return pos == std::string::npos ? "" : type.substr(pos + 1);
+}
+
+static bool is_ptr_type(const std::string& type) {
+    return type.size() > 5 && type.compare(0, 4, "ptr<") == 0 && type.back() == '>';
+}
+
+static std::string ptr_inner(const std::string& type) {
+    return is_ptr_type(type) ? type.substr(4, type.size() - 5) : type;
 }
 
 static bool is_signed_int(const std::string& t) {
@@ -127,7 +136,12 @@ public:
                     pmodes.push_back(p.mode);
                     ptypes.push_back(p.type);
                 }
-                methods_[imp.target_type + "::" + m.name] = {m.return_type, std::move(pmodes), std::move(ptypes)};
+                FnSig sig;
+                sig.return_type = m.return_type;
+                sig.param_modes = std::move(pmodes);
+                sig.param_types = std::move(ptypes);
+                sig.is_instance = !m.params.empty() && m.params[0].name == "self";
+                methods_[imp.target_type + "::" + m.name] = std::move(sig);
             }
         }
     }
@@ -177,6 +191,7 @@ private:
     bool is_copy_type(const std::string& type) const {
         if (is_result(type)) return is_copy_type(result_ok(type)) && is_copy_type(result_err(type));
         if (is_opt(type)) return is_copy_type(opt_inner(type));
+        if (is_ptr_type(type)) return true;
         if (is_numeric_type(type) || type == "bool") return true;
         auto it = structs_.find(type);
         if (it != structs_.end()) return it->second->is_copy;
@@ -187,6 +202,7 @@ private:
     bool is_known_type(const std::string& type) const {
         if (is_result(type)) return is_known_type(result_ok(type)) && is_known_type(result_err(type));
         if (is_opt(type)) return is_known_type(opt_inner(type));
+        if (is_ptr_type(type)) return is_known_type(ptr_inner(type));
         return is_numeric_type(type) || type == "bool" || type == "void" ||
                type == "string" || type == "str" ||
                structs_.count(type) > 0 || enums_.count(type) > 0;
@@ -332,6 +348,7 @@ private:
             diags_.error("E0203", fn.span, "unknown return type '" + fn.return_type + "'");
         }
         current_ret_ = fn.return_type;
+        unsafe_depth_ = 0;
         push_scope();
         for (const auto& p : fn.params) {
             declare(p.name, {p.type, false, InitState::Init});
@@ -613,6 +630,31 @@ private:
             case Stmt::Kind::Break:
             case Stmt::Kind::Continue:
                 break;
+            case Stmt::Kind::Unsafe: {
+                ++unsafe_depth_;
+                check_block(s.body);
+                --unsafe_depth_;
+                break;
+            }
+            case Stmt::Kind::DerefAssign: {
+                std::string pt = check_expr(*s.expr, "");
+                if (pt.empty() || !s.value) break;
+                if (!is_ptr_type(pt)) {
+                    diags_.error("E0201", s.expr->span,
+                                 "cannot assign through non-pointer type '" + pt + "'");
+                    break;
+                }
+                if (unsafe_depth_ == 0) {
+                    diags_.error("E0501", s.span,
+                                 "writing through 'ptr<" + ptr_inner(pt) +
+                                 ">' requires 'unsafe { ... }' (rule S12)");
+                }
+                std::string inner = ptr_inner(pt);
+                std::string vt = check_expr(*s.value, inner);
+                check_assignable(*s.value, vt, inner, s.span, "type mismatch");
+                maybe_move_from_expr(*s.value, inner);
+                break;
+            }
             case Stmt::Kind::ExprStmt:
                 check_expr(*s.expr, "");
                 break;
@@ -718,6 +760,19 @@ private:
                     return "";
                 }
                 check_readable(*v, e.lhs->name, e.lhs->span);
+                if (is_ptr_type(v->type)) {
+                    if (unsafe_depth_ == 0) {
+                        diags_.error("E0501", e.span,
+                                     "indexing 'ptr<" + ptr_inner(v->type) +
+                                     ">' requires 'unsafe { ... }' (rule S12)");
+                    }
+                    std::string it = check_expr(*e.rhs, "int");
+                    if (!it.empty() && !is_int_type(it)) {
+                        diags_.error("E0201", e.rhs->span, "pointer index must be an integer");
+                    }
+                    e.int_val = -1;
+                    return ptr_inner(v->type);
+                }
                 if (v->array_len < 0) {
                     diags_.error("E0201", e.span, "cannot index non-array variable '" + e.lhs->name + "'");
                     return "";
@@ -773,11 +828,17 @@ private:
                         e.variant.clear();
                         return check_method_call(e);
                     }
+                    if (structs_.count(e.name) || enums_.count(e.name)) {
+                        return check_assoc_call(e);
+                    }
                     diags_.error("E0203", e.span, "unknown enum or variable '" + e.name + "'");
                     return "";
                 }
                 const EnumVariant* v = find_variant(e.name, e.variant);
                 if (!v) {
+                    if (methods_.count(e.name + "::" + e.variant)) {
+                        return check_assoc_call(e);
+                    }
                     diags_.error("E0203", e.span,
                                  "enum '" + e.name + "' has no variant '" + e.variant + "'");
                     return e.name;
@@ -906,6 +967,41 @@ private:
                 e.resolved_type = lt;
                 return lt;
             }
+            case Expr::Kind::AddrOf: {
+                const Expr* place = e.rhs.get();
+                if (place->kind == Expr::Kind::Index && place->lhs) place = place->lhs.get();
+                std::string root = root_place(*place);
+                if (root.empty() && place->kind == Expr::Kind::Var) root = place->name;
+                if (root.empty()) {
+                    diags_.error("E0201", e.span, "cannot take the address of this expression");
+                    return "";
+                }
+                std::string inner = check_expr(*e.rhs, "");
+                if (inner.empty()) return "";
+                if (VarInfo* v = lookup(root); v && v->is_const) {
+                    diags_.error("E0308", e.span,
+                                 "cannot take the address of const variable '" + root + "'");
+                    return "";
+                }
+                std::string t = "ptr<" + inner + ">";
+                e.resolved_type = t;
+                return t;
+            }
+            case Expr::Kind::Deref: {
+                std::string pt = check_expr(*e.rhs, "");
+                if (pt.empty()) return "";
+                if (!is_ptr_type(pt)) {
+                    diags_.error("E0201", e.rhs->span,
+                                 "cannot dereference non-pointer type '" + pt + "'");
+                    return "";
+                }
+                if (unsafe_depth_ == 0) {
+                    diags_.error("E0501", e.span,
+                                 "dereferencing 'ptr<" + ptr_inner(pt) +
+                                 ">' requires 'unsafe { ... }' (rule S12)");
+                }
+                return ptr_inner(pt);
+            }
             case Expr::Kind::MethodCall:
                 return check_method_call(e);
             case Expr::Kind::Call: {
@@ -931,7 +1027,8 @@ private:
                     e.resolved_type = at;
                     return "void";
                 }
-                if (is_numeric_type(e.name)) {
+                if (is_numeric_type(e.name) || is_ptr_type(e.name)) {
+                    bool to_ptr = is_ptr_type(e.name);
                     if (e.args.size() != 1) {
                         diags_.error("E0201", e.span,
                                      "cast to '" + e.name + "' expects exactly 1 argument");
@@ -942,9 +1039,21 @@ private:
                                      "cast argument cannot use 'mut' or 'take'");
                     }
                     std::string at = check_expr(*e.args[0].value, "");
-                    if (!at.empty() && !is_numeric_type(at)) {
-                        diags_.error("E0201", e.args[0].value->span,
-                                     "cannot cast non-numeric type '" + at + "' to '" + e.name + "'");
+                    if (!at.empty()) {
+                        bool ptr_cast = false;
+                        if (to_ptr && is_numeric_type(at)) ptr_cast = true;
+                        else if (!to_ptr && is_ptr_type(at)) ptr_cast = true;
+                        else if (to_ptr && is_ptr_type(at)) ptr_cast = false;
+                        else if (!to_ptr && is_numeric_type(at)) ptr_cast = false;
+                        else {
+                            diags_.error("E0201", e.args[0].value->span,
+                                         "cannot cast '" + at + "' to '" + e.name + "'");
+                            ptr_cast = false;
+                        }
+                        if (ptr_cast && unsafe_depth_ == 0) {
+                            diags_.error("E0501", e.span,
+                                         "casting between integer and pointer requires 'unsafe { ... }' (rule S12)");
+                        }
                     }
                     std::string target = e.name;
                     e.kind = Expr::Kind::Cast;
@@ -1017,9 +1126,104 @@ private:
         return "";
     }
 
+    std::string check_assoc_call(Expr& e) {
+        auto it = methods_.find(e.name + "::" + e.variant);
+        if (it == methods_.end()) {
+            diags_.error("E0203", e.span,
+                         "type '" + e.name + "' has no associated function '" + e.variant + "'");
+            return "";
+        }
+        const FnSig& sig = it->second;
+        if (sig.is_instance) {
+            diags_.error("E0203", e.span,
+                         "'" + e.name + "." + e.variant + "' is an instance method and needs a receiver");
+            return sig.return_type;
+        }
+        if (e.args.size() != sig.param_types.size()) {
+            diags_.error("E0203", e.span,
+                         "wrong argument count for '" + e.name + "." + e.variant + "'");
+            return sig.return_type;
+        }
+        std::unordered_set<std::string> exclusive_roots;
+        std::unordered_set<std::string> read_roots;
+        std::vector<std::string> to_move;
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            const CallArg& arg = e.args[i];
+            PassMode want = sig.param_modes[i];
+            if (arg.mode != want) {
+                diags_.error("E0302", arg.span,
+                             std::string("expected '") + mode_name(want) +
+                             "' at call site, got '" + mode_name(arg.mode) + "'");
+            }
+            std::string at = check_expr(*arg.value, sig.param_types[i]);
+            check_assignable(*arg.value, at, sig.param_types[i], arg.value->span,
+                             "argument type mismatch");
+            std::string root = root_place(*arg.value);
+            if (!root.empty()) {
+                if (arg.mode == PassMode::Mut) {
+                    if (VarInfo* v = lookup(root); v && v->is_const) {
+                        diags_.error("E0308", arg.span,
+                                     "cannot borrow const variable '" + root + "' as mut");
+                    }
+                }
+                if (arg.mode == PassMode::Mut || arg.mode == PassMode::Take) {
+                    if (exclusive_roots.count(root) || read_roots.count(root)) {
+                        diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
+                    }
+                    exclusive_roots.insert(root);
+                } else {
+                    if (exclusive_roots.count(root)) {
+                        diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
+                    }
+                    read_roots.insert(root);
+                }
+                if (want == PassMode::Take && !is_copy_type(sig.param_types[i])) {
+                    to_move.push_back(root);
+                }
+            }
+        }
+        for (const auto& name : to_move) {
+            if (VarInfo* v = lookup(name)) v->state = InitState::Moved;
+        }
+        e.kind = Expr::Kind::AssocCall;
+        e.resolved_type = sig.return_type;
+        return sig.return_type;
+    }
+
     std::string check_method_call(Expr& e) {
         std::string recv_type = check_expr(*e.lhs, "");
         if (recv_type.empty()) return "";
+        if (recv_type == "string" || recv_type == "str") {
+            e.resolved_type = "string";
+            e.int_val = static_cast<int64_t>(PassMode::Borrow);
+            if (e.name == "len" || e.name == "is_empty") {
+                if (!e.args.empty()) {
+                    diags_.error("E0203", e.span, "string." + e.name + "() takes no arguments");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                }
+                return e.name == "len" ? "usize" : "bool";
+            }
+            if (e.name == "equals") {
+                if (e.args.size() != 1) {
+                    diags_.error("E0203", e.span, "string.equals() takes exactly 1 argument");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                    return "bool";
+                }
+                if (e.args[0].mode != PassMode::Borrow) {
+                    diags_.error("E0302", e.args[0].span,
+                                 "expected 'borrow' at call site, got '" +
+                                 std::string(mode_name(e.args[0].mode)) + "'");
+                }
+                std::string at = check_expr(*e.args[0].value, "string");
+                if (!at.empty() && canon_type(at) != "string") {
+                    diags_.error("E0201", e.args[0].value->span,
+                                 "string.equals() expects 'string', got '" + at + "'");
+                }
+                return "bool";
+            }
+            diags_.error("E0203", e.span, "type 'string' has no method '" + e.name + "'");
+            return "";
+        }
         std::string key = recv_type + "::" + e.name;
         auto it = methods_.find(key);
         if (it == methods_.end()) {
@@ -1028,8 +1232,10 @@ private:
             return "";
         }
         const FnSig& sig = it->second;
-        if (sig.param_types.empty()) {
-            diags_.error("E0203", e.span, "method '" + e.name + "' has no self parameter");
+        if (!sig.is_instance) {
+            diags_.error("E0203", e.span,
+                         "'" + e.name + "' is an associated function; call it as '" +
+                         recv_type + "." + e.name + "(...)'");
             return sig.return_type;
         }
         PassMode self_mode = sig.param_modes[0];
@@ -1113,6 +1319,7 @@ private:
     std::unordered_map<std::string, FnSig> methods_;
     std::vector<Scope> scopes_;
     std::string current_ret_;
+    int unsafe_depth_ = 0;
 };
 
 } // namespace

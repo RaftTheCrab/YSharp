@@ -15,6 +15,8 @@ static TokenKind lookup_keyword(std::string_view text) {
     if (text == "take")     return TokenKind::KwTake;
     if (text == "return")   return TokenKind::KwReturn;
     if (text == "fail")     return TokenKind::KwFail;
+    if (text == "unsafe")   return TokenKind::KwUnsafe;
+    if (text == "ptr")      return TokenKind::KwPtr;
     if (text == "try")      return TokenKind::KwTry;
     if (text == "if")       return TokenKind::KwIf;
     if (text == "else")     return TokenKind::KwElse;
@@ -208,6 +210,7 @@ std::vector<Token> Lexer::tokenize() {
             case '<': tokens.push_back({TokenKind::Lt, ch, span}); break;
             case '>': tokens.push_back({TokenKind::Gt, ch, span}); break;
             case '!': tokens.push_back({TokenKind::Bang, ch, span}); break;
+            case '&': tokens.push_back({TokenKind::Amp, ch, span}); break;
             case '?': tokens.push_back({TokenKind::Question, ch, span}); break;
             case '|': tokens.push_back({TokenKind::Pipe, ch, span}); break;
             default:

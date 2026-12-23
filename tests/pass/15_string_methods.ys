@@ -1,0 +1,12 @@
+// expect_exit: 42
+int main() {
+    string s = "hello";
+    string empty = "";
+    if s.len() == 5 && !s.is_empty() && empty.is_empty() {
+        if s.equals("hello") && !s.equals("other") {
+            println(s.len());
+            return 42;
+        }
+    }
+    return 0;
+}

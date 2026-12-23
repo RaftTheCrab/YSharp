@@ -26,6 +26,9 @@ private:
     FnDecl parse_fn(const std::string& owner_type = "");
     std::vector<std::unique_ptr<Stmt>> parse_block();
     std::unique_ptr<Stmt> parse_stmt();
+    std::string parse_base_type();
+    std::string parse_type();
+    size_t skip_type_tokens(size_t pos) const;
     std::unique_ptr<Expr> parse_expr(int min_prec = 0);
     std::unique_ptr<Expr> parse_postfix();
     std::unique_ptr<Expr> parse_primary();

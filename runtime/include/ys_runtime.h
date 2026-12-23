@@ -102,6 +102,10 @@ static inline bool ys_str_eq(ys_string a, ys_string b) {
     return a.len == 0 || memcmp(a.data, b.data, a.len) == 0;
 }
 
+static inline size_t ys_string_len(ys_string s) { return s.len; }
+static inline bool ys_string_is_empty(ys_string s) { return s.len == 0; }
+static inline bool ys_string_equals(ys_string a, ys_string b) { return ys_str_eq(a, b); }
+
 static inline void ys_print_str(ys_string s) {
     if (s.len > 0) fwrite(s.data, 1, s.len, stdout);
 }

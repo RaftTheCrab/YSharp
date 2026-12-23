@@ -46,6 +46,9 @@ struct Expr {
         NoneLit,
         OptElse,
         Try,
+        AddrOf,
+        Deref,
+        AssocCall,
     };
 
     Kind kind;
@@ -77,7 +80,7 @@ struct MatchArm {
 };
 
 struct Stmt {
-    enum class Kind { VarDecl, Assign, If, While, ForRange, Match, Return, Fail, Break, Continue, ExprStmt };
+    enum class Kind { VarDecl, Assign, If, While, ForRange, Match, Return, Fail, Break, Continue, ExprStmt, Unsafe, DerefAssign };
 
     Kind kind;
     SourceSpan span;
@@ -92,6 +95,7 @@ struct Stmt {
     std::unique_ptr<Expr> expr;
     std::unique_ptr<Expr> index_expr;
     std::unique_ptr<Expr> end_expr;
+    std::unique_ptr<Expr> value;   // RHS for `*p = value`
     std::vector<std::unique_ptr<Stmt>> body;
     std::vector<std::unique_ptr<Stmt>> else_body;
     std::vector<MatchArm> arms;
