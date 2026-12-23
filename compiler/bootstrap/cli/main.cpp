@@ -79,7 +79,12 @@ struct ModuleLoader {
                       std::vector<ysc::ModuleExport>& out_exports) {
         fs::path base_dir = fs::path(cur_file).parent_path();
         for (const auto& imp : root.imports) {
-            fs::path target = base_dir / mod_rel_path(imp.module_path);
+            std::string rel = mod_rel_path(imp.module_path);
+            fs::path target = base_dir / rel;
+            if (!fs::exists(target)) {
+                fs::path stdlib_target = fs::path("stdlib") / rel;
+                if (fs::exists(stdlib_target)) target = stdlib_target;
+            }
             std::error_code ec;
             std::string canon = fs::weakly_canonical(target, ec).string();
             if (ec || canon.empty()) canon = target.string();

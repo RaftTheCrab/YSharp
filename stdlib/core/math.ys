@@ -1,0 +1,61 @@
+pub int abs_int(int x) {
+    if x < 0 {
+        return 0 - x;
+    }
+    return x;
+}
+
+pub int min_int(int a, int b) {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+pub int max_int(int a, int b) {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+pub int clamp_int(int x, int lo, int hi) {
+    return min_int(max_int(x, lo), hi);
+}
+
+pub float abs_f32(float x) {
+    if x < 0.0 {
+        return 0.0 - x;
+    }
+    return x;
+}
+
+pub float min_f32(float a, float b) {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+pub float max_f32(float a, float b) {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+pub float clamp_f32(float x, float lo, float hi) {
+    return min_f32(max_f32(x, lo), hi);
+}
+
+pub float lerp_f32(float a, float b, float t) {
+    return a + (b - a) * t;
+}
+
+pub int pow_int(int base, int exp) {
+    int result = 1;
+    for i in 0..exp {
+        result *= base;
+    }
+    return result;
+}
