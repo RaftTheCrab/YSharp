@@ -899,7 +899,7 @@ std::unique_ptr<Expr> Parser::parse_primary() {
     }
     if (t.kind == TokenKind::Ident) {
         advance();
-        if ((t.text == "List" || t.text == "Channel") && peek().kind == TokenKind::Lt) {
+        if ((t.text == "List" || t.text == "Channel" || t.text == "Pool") && peek().kind == TokenKind::Lt) {
             advance(); // '<'
             std::string inner = parse_base_type();
             expect(TokenKind::Gt, "'>'");

@@ -47,8 +47,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - GitHub Actions CI workflow (`.github/workflows/ci.yml`): builds `ysc.exe` with MSVC `/std:c++20 /W4`, runs `catalog-check`, `format --check tests`, and the full pass/fail test suite.
   - VS Code extension skeleton in `tools/vscode-ysharp/` (`package.json`, `language-configuration.json`, TextMate grammar `syntaxes/ysharp.tmLanguage.json`, `README.md`).
   - Cross-module qualified types and `spawn mod.fn(...)`: `parser.cpp` now parses dotted type names (`mod.Type`, `List<mod.Type>`, `ptr<mod.Type>`, `mod.Type?`), `sema.cpp` resolves them via `mod_exports_` (enforcing `E0602` on private types and resolving `List<mod.Type>.new()`), and `spawn` now accepts module-qualified calls (`spawn mod.fn(args...)`).
-- C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` arithmetic helpers, `ys_string`, `ys_str_eq`, string helper methods, print helpers, `ys_arena_t`/`ys_list_t` allocators and operations, `ys_task_t` thread spawn/join, `ys_channel_t` bounded queue).
-- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (82 passing tests: 31 `tests/pass/`, 51 `tests/fail/`).
+  - `Pool<T>` and `Handle<T>` generational slot storage (`Pool<T>.new()`, `insert(take T) -> Handle<T>`, `get(Handle<T>) -> T?`, `remove(Handle<T>) -> bool`, `len() -> usize`, `free()`), preventing stale-handle aliasing across slot reuse, with automatic scope-exit cleanup and `E0305` rejecting `Handle<T>` across `spawn`.
+- C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` arithmetic helpers, `ys_string`, `ys_str_eq`, string helper methods, print helpers, `ys_arena_t`/`ys_list_t` allocators and operations, `ys_task_t` thread spawn/join, `ys_channel_t` bounded queue, `ys_pool_t`/`ys_handle_t`).
+- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (84 passing tests: 32 `tests/pass/`, 52 `tests/fail/`).
 
 ### Fixed
 - Synced plan documents: resolved license/versioning status in `Plan/11-risks-and-first-steps.md`, added `access`/`fail`/`test` to keywords in `Plan/13-v1-language-spec.md`, and aligned allocation wording in `Plan/01-goal-and-principles.md`.

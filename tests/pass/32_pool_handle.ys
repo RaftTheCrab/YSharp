@@ -1,0 +1,35 @@
+// expect_exit: 42
+int main() {
+    Pool<int> pool = Pool<int>.new();
+    Handle<int> h1 = pool.insert(10);
+    Handle<int> h2 = pool.insert(20);
+    if pool.len() != 2 {
+        return 1;
+    }
+    int v1 = pool.get(h1) else 0;
+    int v2 = pool.get(h2) else 0;
+    if v1 != 10 || v2 != 20 {
+        return 2;
+    }
+
+    if !pool.remove(h1) {
+        return 3;
+    }
+    // Removing again or reading stale handle must fail / return none.
+    if pool.remove(h1) {
+        return 4;
+    }
+    int stale = pool.get(h1) else -1;
+    if stale != -1 || pool.len() != 1 {
+        return 5;
+    }
+
+    // Reusing freed slot increments generation, so old h1 stays invalid.
+    Handle<int> h3 = pool.insert(22);
+    int still_stale = pool.get(h1) else -1;
+    int v3 = pool.get(h3) else 0;
+    if still_stale != -1 || v3 != 22 || pool.len() != 2 {
+        return 6;
+    }
+    return v2 + v3;
+}

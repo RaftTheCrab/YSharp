@@ -1,0 +1,11 @@
+// expect_error: E0305
+int use_handle(Handle<int> h) {
+    return 0;
+}
+
+int main() {
+    Pool<int> pool = Pool<int>.new();
+    Handle<int> h = pool.insert(1);
+    Task<int> t = spawn use_handle(h);
+    return t.wait();
+}

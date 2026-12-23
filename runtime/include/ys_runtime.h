@@ -486,3 +486,93 @@ static inline void ys_channel_free(ys_channel_t* ch) {
     pthread_cond_destroy(&ch->not_full);
 #endif
 }
+
+// Pool<T> / Handle<T>: generational slot storage preventing stale-handle aliasing.
+typedef struct ys_handle {
+    uint32_t index;
+    uint32_t gen;
+} ys_handle_t;
+
+typedef struct ys_pool {
+    uint8_t* data;
+    uint32_t* gens;
+    uint8_t* alive;
+    uint32_t* free_list;
+    size_t len;
+    size_t live;
+    size_t cap;
+    size_t free_len;
+    size_t free_cap;
+    size_t elem_size;
+} ys_pool_t;
+
+static inline ys_pool_t ys_pool_new(size_t elem_size) {
+    ys_pool_t p;
+    memset(&p, 0, sizeof(p));
+    p.elem_size = elem_size;
+    return p;
+}
+
+static inline ys_handle_t ys_pool_insert(ys_pool_t* p, const void* item) {
+    uint32_t idx;
+    if (p->free_len > 0) {
+        idx = p->free_list[--p->free_len];
+    } else {
+        if (p->len == p->cap) {
+            size_t new_cap = p->cap == 0 ? 8 : p->cap * 2;
+            uint8_t* nd = (uint8_t*)realloc(p->data, new_cap * p->elem_size);
+            uint32_t* ng = (uint32_t*)realloc(p->gens, new_cap * sizeof(uint32_t));
+            uint8_t* na = (uint8_t*)realloc(p->alive, new_cap * sizeof(uint8_t));
+            if (!nd || !ng || !na) ys_panic("out of memory", NULL, 0);
+            p->data = nd;
+            p->gens = ng;
+            p->alive = na;
+            p->cap = new_cap;
+        }
+        idx = (uint32_t)p->len++;
+        p->gens[idx] = 1;
+    }
+    memcpy(p->data + (size_t)idx * p->elem_size, item, p->elem_size);
+    p->alive[idx] = 1;
+    p->live++;
+    ys_handle_t h = { idx, p->gens[idx] };
+    return h;
+}
+
+static inline bool ys_pool_get(const ys_pool_t* p, ys_handle_t h, void* out) {
+    if (h.index >= p->len || !p->alive[h.index] || p->gens[h.index] != h.gen) {
+        return false;
+    }
+    memcpy(out, p->data + (size_t)h.index * p->elem_size, p->elem_size);
+    return true;
+}
+
+static inline bool ys_pool_remove(ys_pool_t* p, ys_handle_t h) {
+    if (h.index >= p->len || !p->alive[h.index] || p->gens[h.index] != h.gen) {
+        return false;
+    }
+    p->alive[h.index] = 0;
+    p->gens[h.index]++;
+    p->live--;
+    if (p->free_len == p->free_cap) {
+        size_t new_cap = p->free_cap == 0 ? 8 : p->free_cap * 2;
+        uint32_t* nf = (uint32_t*)realloc(p->free_list, new_cap * sizeof(uint32_t));
+        if (!nf) ys_panic("out of memory", NULL, 0);
+        p->free_list = nf;
+        p->free_cap = new_cap;
+    }
+    p->free_list[p->free_len++] = h.index;
+    return true;
+}
+
+static inline size_t ys_pool_len(const ys_pool_t* p) {
+    return p->live;
+}
+
+static inline void ys_pool_free(ys_pool_t* p) {
+    free(p->data);
+    free(p->gens);
+    free(p->alive);
+    free(p->free_list);
+    memset(p, 0, sizeof(*p));
+}

@@ -93,6 +93,18 @@ static bool is_handle_type(const std::string& type) {
     return type.size() > 8 && type.compare(0, 7, "Handle<") == 0 && type.back() == '>';
 }
 
+static std::string handle_inner(const std::string& type) {
+    return is_handle_type(type) ? type.substr(7, type.size() - 8) : type;
+}
+
+static bool is_pool_type(const std::string& type) {
+    return type.size() > 6 && type.compare(0, 5, "Pool<") == 0 && type.back() == '>';
+}
+
+static std::string pool_inner(const std::string& type) {
+    return is_pool_type(type) ? type.substr(5, type.size() - 6) : type;
+}
+
 static bool is_signed_int(const std::string& t) {
     return t == "int" || t == "int8" || t == "int16" || t == "int32" || t == "int64";
 }
@@ -120,6 +132,8 @@ static std::string canon_type(const std::string& t) {
     if (is_list_type(t)) return "List<" + canon_type(list_elem(t)) + ">";
     if (is_task_type(t)) return "Task<" + canon_type(task_inner(t)) + ">";
     if (is_channel_type(t)) return "Channel<" + canon_type(channel_inner(t)) + ">";
+    if (is_pool_type(t)) return "Pool<" + canon_type(pool_inner(t)) + ">";
+    if (is_handle_type(t)) return "Handle<" + canon_type(handle_inner(t)) + ">";
     if (t == "int32") return "int";
     if (t == "float32") return "float";
     if (t == "str") return "string";
@@ -679,7 +693,7 @@ private:
     bool is_copy_type(const std::string& type) const {
         if (is_result(type)) return is_copy_type(result_ok(type)) && is_copy_type(result_err(type));
         if (is_opt(type)) return is_copy_type(opt_inner(type));
-        if (is_ptr_type(type)) return true;
+        if (is_ptr_type(type) || is_handle_type(type)) return true;
         if (is_numeric_type(type) || type == "bool") return true;
         auto it = structs_.find(type);
         if (it != structs_.end()) return it->second->is_copy;
@@ -724,6 +738,14 @@ private:
             std::string elem = channel_inner(type);
             return elem != "void" && is_known_type(elem);
         }
+        if (is_pool_type(type)) {
+            std::string elem = pool_inner(type);
+            return elem != "void" && is_known_type(elem);
+        }
+        if (is_handle_type(type)) {
+            std::string elem = handle_inner(type);
+            return elem != "void" && is_known_type(elem);
+        }
         if (is_list_type(type)) {
             std::string elem = list_elem(type);
             return elem != "void" && is_known_type(elem);
@@ -757,6 +779,8 @@ private:
         if (is_list_type(type)) return "List<" + resolve_type(list_elem(type), span) + ">";
         if (is_task_type(type)) return "Task<" + resolve_type(task_inner(type), span) + ">";
         if (is_channel_type(type)) return "Channel<" + resolve_type(channel_inner(type), span) + ">";
+        if (is_pool_type(type)) return "Pool<" + resolve_type(pool_inner(type), span) + ">";
+        if (is_handle_type(type)) return "Handle<" + resolve_type(handle_inner(type), span) + ">";
         if (size_t dot = type.find('.'); dot != std::string::npos) {
             std::string alias = type.substr(0, dot);
             std::string tname = type.substr(dot + 1);
@@ -1640,7 +1664,8 @@ private:
                 return f->type;
             }
             case Expr::Kind::EnumInit: {
-                if (e.name == "Arena" || is_list_type(e.name) || is_channel_type(e.name)) {
+                if (e.name == "Arena" || is_list_type(e.name) || is_channel_type(e.name) ||
+                    is_pool_type(e.name)) {
                     return check_builtin_assoc(e);
                 }
                 auto it = enums_.find(e.name);
@@ -2053,6 +2078,20 @@ private:
 
     std::string check_builtin_assoc(Expr& e) {
         e.name = resolve_type(e.name, e.span);
+        if (is_pool_type(e.name)) {
+            if (e.variant == "new") {
+                if (!e.args.empty()) {
+                    diags_.error("E0203", e.span, e.name + ".new() takes no arguments");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                }
+                e.kind = Expr::Kind::AssocCall;
+                e.resolved_type = e.name;
+                return e.name;
+            }
+            diags_.error("E0203", e.span,
+                         "type '" + e.name + "' has no associated function '" + e.variant + "'");
+            return "";
+        }
         if (is_channel_type(e.name)) {
             std::string elem = channel_inner(e.name);
             if (!is_send_type(elem)) {
@@ -2451,6 +2490,50 @@ private:
             }
             diags_.error("E0203", e.span, "type '" + recv_type + "' has no method '" + e.name + "'");
             return "";
+        }
+        if (is_pool_type(recv_type)) {
+            std::string elem = pool_inner(recv_type);
+            std::string htype = "Handle<" + elem + ">";
+            PassMode self_mode = (e.name == "get" || e.name == "len") ? PassMode::Borrow : PassMode::Mut;
+            if (e.name != "insert" && e.name != "get" && e.name != "remove" &&
+                e.name != "len" && e.name != "free") {
+                diags_.error("E0203", e.span,
+                             "type '" + recv_type + "' has no method '" + e.name + "'");
+                return "";
+            }
+            check_mut_receiver(e, self_mode);
+            e.resolved_type = recv_type;
+            e.int_val = static_cast<int64_t>(self_mode);
+            if (e.name == "insert") {
+                if (e.args.size() != 1) {
+                    diags_.error("E0203", e.span, recv_type + ".insert() takes exactly 1 argument");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                } else {
+                    check_list_item_arg(e, 0, elem);
+                }
+                return htype;
+            }
+            if (e.name == "get" || e.name == "remove") {
+                if (e.args.size() != 1) {
+                    diags_.error("E0203", e.span, recv_type + "." + e.name + "() takes exactly 1 argument");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                } else {
+                    const CallArg& arg = e.args[0];
+                    if (arg.mode != PassMode::Borrow) {
+                        diags_.error("E0302", arg.span,
+                                     std::string("expected 'borrow' at call site, got '") +
+                                     mode_name(arg.mode) + "'");
+                    }
+                    std::string at = check_expr(*arg.value, htype);
+                    check_assignable(*arg.value, at, htype, arg.value->span, "argument type mismatch");
+                }
+                return e.name == "get" ? (elem + "?") : "bool";
+            }
+            if (!e.args.empty()) {
+                diags_.error("E0203", e.span, recv_type + "." + e.name + "() takes no arguments");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            }
+            return e.name == "len" ? "usize" : "void";
         }
         if (is_channel_type(recv_type)) {
             std::string elem = channel_inner(recv_type);
