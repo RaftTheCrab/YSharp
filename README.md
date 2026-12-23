@@ -2,13 +2,41 @@
 
 A general-purpose, compiled, low-level programming language with **C-style syntax, safety by default, no lifetime annotations, and AI-friendly tooling**.
 
-> **Status:** Planning stage (Phase 0 complete — no compiler yet).
+> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (51/51 tests passing: 21 pass, 30 fail).
 
 ## Why Y#?
 - **Familiar, simple syntax:** C-style code, braces required, no preprocessor, no macros, no implicit conversions.
 - **Safety without lifetimes:** Single ownership, explicit `mut` and `take`, scoped accessors, checked `Pool<T>`/`Handle<T>`, exhaustive `match`, bounds/overflow checks, and explicit `unsafe` blocks.
-- **Built for humans and AI:** Every compiler command is planned to emit structured `--json` diagnostics, compact API inspection (`ysharp inspect`), and a token-budgeted `AI_GUIDE.md`.
+- **Built for humans and AI:** Every compiler command is planned to emit structured `--json` diagnostics (`ysc` already supports `--json`), compact API inspection (`ysharp inspect`), and a token-budgeted `AI_GUIDE.md`.
 - **Pragmatic compiler path:** Bootstrap compiler (`ysc`) in C++20 targeting standard C17 (Windows and Android in v1); self-hosted with own x86-64/ARM64 backends planned for v2.
+
+## Building & testing (`ysc`)
+On Windows (MSVC):
+```bat
+scripts\build.bat
+python scripts\test.py
+```
+`scripts\build.bat` produces `build\ysc.exe` (`/std:c++20 /W4`). Use it directly with:
+```bat
+build\ysc.exe <input.ys> [-o <out.c>] [--json]
+```
+Note: `ysc` does not yet implement `--help` (an unknown argument is treated as an input file).
+
+## Current implementation status
+**Implemented in `ysc` (`compiler/bootstrap/`):**
+- Core types & values: `int` (`int32`), `int8`–`int64`, `uint8`–`uint64`, `usize`, `float` (`float32`), `float64`, `bool`, `string`/`str`, `void`, `const` locals & globals, explicit casts, `print`/`println`/`eprint`.
+- Control flow & functions: functions, calls, `if`/`else`, `while`, `for i in a..b`, `break`, `continue`, arithmetic/comparison/logical ops, compound assignments.
+- Data & methods: `struct`/`copy struct`, tagged `enum`/`copy enum`, exhaustive `match`, `impl` methods (`self`, `mut self`, `take self`), associated functions (`Type.fn(...)`), string methods (`len`, `is_empty`, `equals`).
+- Collections & memory: fixed arrays `T[N]` with static/runtime bounds checks, `Arena`, `List<T>` (`new`, `in`, `push`, `pop`, `get`, `set`, `len`, `is_empty`, `clear`, `free`), `List<T>` indexing with runtime bounds trap, `for x in list` and `for mut x in list`.
+- Safety & errors: optionals `T?`, results `T ! E` (`fail`, `try`, `else`), definite initialization (`E0304`), move tracking (`E0301`), call-site `mut`/`take` (`E0302`), call-site exclusivity (`E0303`), `const` global & reassignment checks (`E0307`, `E0308`), `ptr<T>` + `unsafe` (`E0501`).
+- Runtime header: `runtime/include/ys_runtime.h` (C17: `ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `ys_string`, `ys_arena_t`, `ys_list_t`).
+- Emitted error codes: `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0304`, `E0307`–`E0308`, `E0401`–`E0402`, `E0501`.
+
+**Known open items / not yet implemented:**
+- Mutating a `List<T>` (`push`/`pop`/`clear`/`free`/`set`) inside a `for` loop over that list is not rejected yet.
+- No automatic scope cleanup for `Arena`/`List<T>` (`.free()` is manual) and no borrow-duration tracking between an `Arena` and lists allocated in it.
+- `%` on `float`/`float64` is rejected.
+- `E0502` and `import c` (C interop), user-defined generics, modules, and CLI `--help` are not implemented yet.
 
 ## Quick look
 ```

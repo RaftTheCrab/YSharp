@@ -82,7 +82,16 @@ Every test file carries header comments specifying expected behavior:
   ```
 - **Runner:** A single script builds `ysc`, runs all `tests/fail/*.ys` (verifying `ysc --json` reports the expected error code), compiles all `tests/pass/*.ys` to C17 + `.exe` with `cl`, executes them, and checks exit codes and stdout.
 
-## 5. First implementation milestone
+## 5. First implementation milestone (completed)
 1. `diag`, `lexer`, `parser`, `codegen_c` supporting `int main() { return 1 + 2 * 3; }`.
 2. `cl /std:c++20 /EHsc /W4` builds `ysc.exe`.
 3. `ysc.exe` emits `out.c`, `cl /std:c17 /W4 out.c` builds `out.exe`, and `out.exe` exits with code `7`.
+
+## 6. Current bootstrap layout (`compiler/bootstrap/`)
+The planned layout in section 1 is the long-term target. Today, the working bootstrap compiler lives in:
+- `compiler/bootstrap/libysc/`: `ast.hpp`, `diag.{hpp,cpp}`, `lexer.{hpp,cpp}`, `parser.{hpp,cpp}`, `sema.{hpp,cpp}`, `codegen_c.{hpp,cpp}`.
+- `compiler/bootstrap/cli/main.cpp`: CLI accepting `ysc <input.ys> [-o <out.c>] [--json]` (`--help` is not implemented yet).
+- `runtime/include/ys_runtime.h`: C17 runtime (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `ys_string`, `ys_arena_t`, `ys_list_t`).
+- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (21 pass + 30 fail = 51 passing tests).
+- **Emitted error codes:** `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0304`, `E0307`–`E0308`, `E0401`–`E0402`, `E0501`.
+- **Not yet implemented:** separate `safety.cpp` / `ir.cpp` passes, module resolution, `import c` (`E0502`), user-defined generics, automatic scope cleanup (`.free()` is currently manual), `List<T>` mutation checks inside `for` loops, and `Arena`/list borrow-duration tracking.

@@ -10,10 +10,12 @@ Thanks for your interest in Y#! The project is currently in the **design and ear
 ## Workflow
 - Fork the repository and create a branch from `main`.
 - Keep pull requests small and focused on one change or spec section.
-- When changing language rules or safety checks (once `ysc` exists):
+- When changing language rules or safety checks in `ysc`:
+  - Build with `scripts\build.bat` (must succeed with `/std:c++20 /W4` and zero warnings).
+  - Run `python scripts\test.py` and keep all pass/fail tests green.
   - Update the corresponding doc in `Plan/`.
   - Cite the relevant safety rule (`S1`–`S12` in [`Plan/22-safety-rules.md`](Plan/22-safety-rules.md)).
-  - Add both passing (`tests/pass/`) and rejected (`tests/fail/`) test cases.
+  - Add both passing (`tests/pass/NN_name.ys` with `// expect_exit: N`) and rejected (`tests/fail/NN_name.ys` with `// expect_error: E####`) test cases.
 - Update [`CHANGELOG.md`](CHANGELOG.md) for notable changes.
 
 ## Licensing

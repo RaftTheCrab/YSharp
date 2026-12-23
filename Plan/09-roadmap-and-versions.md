@@ -14,6 +14,12 @@ Rough estimates for one person, part-time, with AI help.
 
 Total: about 16-26 months to a usable alpha.
 
+# Current status (23 December 2026)
+- **Phase 0 (Design):** Drafted (`Plan/00`–`Plan/23`).
+- **Phase 1–2 (Core language in `ysc`):** Largely implemented in `compiler/bootstrap/` (C++20 → C17) with 51/51 tests passing (21 `tests/pass/`, 30 `tests/fail/`).
+  - Done: core numeric/bool/string/void types, casts, `const` locals/globals, functions, control flow, `struct`/`enum`/`match`, fixed arrays, optionals, results (`! E`, `try`, `fail`, `else`), ownership move/borrow checks, `ptr<T>` + `unsafe` (`E0501`), `impl` methods & associated functions, string methods, `Arena`, `List<T>` with bounds-checked indexing, and `for x in list` / `for mut x in list`.
+  - Remaining in Phase 2–3: user-defined generics, modules, `import c` / `E0502`, rejecting `List<T>` mutation inside its own `for` loop, automatic scope cleanup (or formalizing manual `.free()`), `Arena`/list borrow-duration tracking, deciding `%` on floats, and CLI/tooling (`--help`, formatter, LSP, error catalog).
+
 # Versions
 - **v1:** main features on Windows and Android.
 - **v2:** production quality, self-hosting, own machine code (x86-64 then ARM64), networking, system features, better editor support. Expect several years.

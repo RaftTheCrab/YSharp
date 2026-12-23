@@ -36,3 +36,4 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 - Synced plan documents: resolved license/versioning status in `Plan/11-risks-and-first-steps.md`, added `access`/`fail`/`test` to keywords in `Plan/13-v1-language-spec.md`, and aligned allocation wording in `Plan/01-goal-and-principles.md`.
+- Updated project and plan docs (`README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `Plan/00-README.md`, `Plan/09-roadmap-and-versions.md`, `Plan/11-risks-and-first-steps.md`, `Plan/14-compiler-architecture.md`, `Plan/22-safety-rules.md`) to reflect the active `ysc` bootstrap compiler, build/test commands, emitted error codes (`E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0304`, `E0307`–`E0308`, `E0401`–`E0402`, `E0501`), and current known open items.
