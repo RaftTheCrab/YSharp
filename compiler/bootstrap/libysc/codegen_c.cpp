@@ -882,9 +882,11 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                 if (it != ctx.enums->end()) ed = it->second;
             }
 
+            bool has_wildcard = false;
             for (const auto& arm : s.arms) {
                 emit_indent(body, depth + 2);
                 if (arm.is_wildcard) {
+                    has_wildcard = true;
                     body << "default: {\n";
                 } else {
                     body << "case ys_" << s.name << "_" << arm.variant << ": {\n";
@@ -906,6 +908,11 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                 body << "break;\n";
                 emit_indent(body, depth + 2);
                 body << "}\n";
+            }
+            if (!has_wildcard) {
+                emit_indent(body, depth + 2);
+                body << "default: ys_panic(\"unreachable match arm\", \""
+                     << escape_line_path(s.span.file) << "\", " << s.span.line << ");\n";
             }
             emit_indent(body, depth + 1);
             body << "}\n";

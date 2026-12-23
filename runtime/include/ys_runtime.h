@@ -9,7 +9,7 @@
 #include <string.h>
 
 // Trap helper shared by bounds checks and checked arithmetic.
-static inline void ys_panic(const char* msg, const char* file, int32_t line) {
+static inline _Noreturn void ys_panic(const char* msg, const char* file, int32_t line) {
     fprintf(stderr, "panic at %s:%d: %s\n", file, line, msg);
     exit(1);
 }

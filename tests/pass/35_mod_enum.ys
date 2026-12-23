@@ -6,7 +6,6 @@ int area(me.Shape s) {
         Empty => { return 0; }
         Box(w, h) => { return w * h; }
     }
-    return 0;
 }
 
 int main() {
