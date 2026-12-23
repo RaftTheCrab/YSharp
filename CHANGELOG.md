@@ -45,8 +45,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Generic `interface` declarations and constraints: `interface Ordered { bool less_than(Self other); }`, `impl Ordered for int { ... }` (implicit `self` supported), required-method checks (`E0203`), and type-parameter bound enforcement during monomorphization (`T largest<T: Ordered>(T a, T b)`, `E0203`).
   - GitHub Actions CI workflow (`.github/workflows/ci.yml`): builds `ysc.exe` with MSVC `/std:c++20 /W4`, runs `catalog-check`, `format --check tests`, and the full pass/fail test suite.
   - VS Code extension skeleton in `tools/vscode-ysharp/` (`package.json`, `language-configuration.json`, TextMate grammar `syntaxes/ysharp.tmLanguage.json`, `README.md`).
+  - Cross-module qualified types and `spawn mod.fn(...)`: `parser.cpp` now parses dotted type names (`mod.Type`, `List<mod.Type>`, `ptr<mod.Type>`, `mod.Type?`), `sema.cpp` resolves them via `mod_exports_` (enforcing `E0602` on private types and resolving `List<mod.Type>.new()`), and `spawn` now accepts module-qualified calls (`spawn mod.fn(args...)`).
 - C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` arithmetic helpers, `ys_string`, `ys_str_eq`, string helper methods, print helpers, `ys_arena_t`/`ys_list_t` allocators and operations, `ys_task_t` thread spawn/join, `ys_channel_t` bounded queue).
-- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (80 passing tests: 30 `tests/pass/`, 50 `tests/fail/`).
+- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (82 passing tests: 31 `tests/pass/`, 51 `tests/fail/`).
 
 ### Fixed
 - Synced plan documents: resolved license/versioning status in `Plan/11-risks-and-first-steps.md`, added `access`/`fail`/`test` to keywords in `Plan/13-v1-language-spec.md`, and aligned allocation wording in `Plan/01-goal-and-principles.md`.

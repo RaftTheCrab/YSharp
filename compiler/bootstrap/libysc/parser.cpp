@@ -74,10 +74,15 @@ void Parser::sync_stmt() {
 size_t Parser::skip_type_tokens(size_t look) const {
     size_t pos = pos_ + look;
     if (pos >= tokens_.size()) return look;
-    bool is_generic = (tokens_[pos].kind == TokenKind::KwPtr ||
-                       tokens_[pos].kind == TokenKind::Ident) &&
-                      pos + 1 < tokens_.size() && tokens_[pos + 1].kind == TokenKind::Lt;
+    bool is_ptr = tokens_[pos].kind == TokenKind::KwPtr;
     ++pos;
+    if (!is_ptr) {
+        while (pos + 1 < tokens_.size() && tokens_[pos].kind == TokenKind::Dot &&
+               tokens_[pos + 1].kind == TokenKind::Ident) {
+            pos += 2;
+        }
+    }
+    bool is_generic = pos < tokens_.size() && tokens_[pos].kind == TokenKind::Lt;
     if (is_generic) {
         int depth = 0;
         while (pos < tokens_.size()) {
@@ -103,9 +108,11 @@ std::string Parser::parse_base_type() {
         expect(TokenKind::Gt, "'>'");
         return ty;
     }
-    if (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Lt) {
-        std::string base = std::string(advance().text);
-        expect(TokenKind::Lt, "'<'");
+    std::string base = std::string(expect(TokenKind::Ident, "type").text);
+    while (match(TokenKind::Dot)) {
+        base += "." + std::string(expect(TokenKind::Ident, "type name").text);
+    }
+    if (match(TokenKind::Lt)) {
         std::string ty = base + "<" + parse_base_type();
         while (match(TokenKind::Comma)) {
             ty += ",";
@@ -115,7 +122,7 @@ std::string Parser::parse_base_type() {
         ty += ">";
         return ty;
     }
-    return std::string(expect(TokenKind::Ident, "type").text);
+    return base;
 }
 
 std::string Parser::parse_type() {
@@ -566,7 +573,8 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         is_ptr_decl = (k == TokenKind::Question || k == TokenKind::Ident || k == TokenKind::LBracket);
     }
     bool is_list_decl = false;
-    if (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Lt) {
+    if (peek().kind == TokenKind::Ident &&
+        (peek(1).kind == TokenKind::Lt || peek(1).kind == TokenKind::Dot)) {
         size_t after = skip_type_tokens(0);
         TokenKind k = peek(after).kind;
         is_list_decl = (k == TokenKind::Question || k == TokenKind::Ident);

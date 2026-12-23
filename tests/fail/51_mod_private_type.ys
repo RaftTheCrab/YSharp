@@ -1,0 +1,7 @@
+// expect_error: E0602
+import mod_priv_type as mp;
+
+int main() {
+    mp.Secret s = { v: 1 };
+    return s.v;
+}

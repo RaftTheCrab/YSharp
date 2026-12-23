@@ -736,6 +736,13 @@ private:
             }
             return true;
         }
+        if (size_t dot = type.find('.'); dot != std::string::npos) {
+            std::string key = type.substr(0, dot) + "::" + type.substr(dot + 1);
+            auto mit = mod_exports_.find(key);
+            return mit != mod_exports_.end() &&
+                   (structs_.count(mit->second.prefixed_name) > 0 ||
+                    enums_.count(mit->second.prefixed_name) > 0);
+        }
         return is_numeric_type(type) || type == "bool" || type == "void" ||
                type == "string" || type == "str" || type == "Arena" ||
                structs_.count(type) > 0 || enums_.count(type) > 0;
@@ -748,6 +755,26 @@ private:
         if (is_opt(type)) return resolve_type(opt_inner(type), span) + "?";
         if (is_ptr_type(type)) return "ptr<" + resolve_type(ptr_inner(type), span) + ">";
         if (is_list_type(type)) return "List<" + resolve_type(list_elem(type), span) + ">";
+        if (is_task_type(type)) return "Task<" + resolve_type(task_inner(type), span) + ">";
+        if (is_channel_type(type)) return "Channel<" + resolve_type(channel_inner(type), span) + ">";
+        if (size_t dot = type.find('.'); dot != std::string::npos) {
+            std::string alias = type.substr(0, dot);
+            std::string tname = type.substr(dot + 1);
+            if (mod_aliases_.count(alias)) {
+                auto mit = mod_exports_.find(alias + "::" + tname);
+                if (mit == mod_exports_.end()) {
+                    diags_.error("E0203", span,
+                                 "module '" + alias + "' has no type '" + tname + "'");
+                    return type;
+                }
+                if (!mit->second.is_pub) {
+                    diags_.error("E0602", span,
+                                 "'" + tname + "' is private in module '" +
+                                 mit->second.module_path + "' (add 'pub' to export)");
+                }
+                return mit->second.prefixed_name;
+            }
+        }
         std::string base;
         std::vector<std::string> args;
         if (split_generic(type, base, args) && generic_structs_.count(base)) {
@@ -1766,6 +1793,22 @@ private:
                 return lt;
             }
             case Expr::Kind::Spawn: {
+                if (e.rhs && e.rhs->kind == Expr::Kind::EnumInit &&
+                    mod_aliases_.count(e.rhs->name)) {
+                    std::string ret = check_expr(*e.rhs, "");
+                    if (e.rhs->kind != Expr::Kind::Call) {
+                        diags_.error("E0201", e.span, "'spawn' expects a function call");
+                        return "";
+                    }
+                    if (!ret.empty() && !is_send_type(ret)) {
+                        diags_.error("E0305", e.span,
+                                     "cannot return non-Send type '" + ret +
+                                     "' from 'spawn' (rule S11)");
+                    }
+                    std::string tt = "Task<" + (ret.empty() ? "void" : ret) + ">";
+                    e.resolved_type = tt;
+                    return tt;
+                }
                 if (!e.rhs || e.rhs->kind != Expr::Kind::Call) {
                     diags_.error("E0201", e.span, "'spawn' expects a function call");
                     return "";
@@ -2009,6 +2052,7 @@ private:
     }
 
     std::string check_builtin_assoc(Expr& e) {
+        e.name = resolve_type(e.name, e.span);
         if (is_channel_type(e.name)) {
             std::string elem = channel_inner(e.name);
             if (!is_send_type(elem)) {

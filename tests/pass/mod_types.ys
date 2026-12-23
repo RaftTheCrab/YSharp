@@ -1,0 +1,12 @@
+pub copy struct Point {
+    int x;
+    int y;
+}
+
+struct Secret {
+    int v;
+}
+
+pub int make_sum(int a, int b) {
+    return a + b;
+}

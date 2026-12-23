@@ -1,0 +1,11 @@
+// expect_exit: 42
+import mod_types as mt;
+
+int main() {
+    mt.Point p = { x: 20, y: 22 };
+    List<mt.Point> pts = List<mt.Point>.new();
+    pts.push(p);
+    mt.Point first = pts[0];
+    Task<int> t = spawn mt.make_sum(first.x, first.y);
+    return t.wait();
+}
