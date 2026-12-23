@@ -1,0 +1,42 @@
+import entity_types as et;
+
+int main() {
+    Pool<et.Entity> pool = Pool<et.Entity>.new();
+    Map<string, Handle<et.Entity>> by_name = Map<string, Handle<et.Entity>>.new();
+
+    et.Entity hero = { id: 1, hp: 20 };
+    et.Entity boss = { id: 2, hp: 22 };
+    Handle<et.Entity> h_hero = pool.insert(hero);
+    Handle<et.Entity> h_boss = pool.insert(boss);
+    by_name.insert("hero", h_hero);
+    by_name.insert("boss", h_boss);
+
+    if pool.len() != 2 || by_name.len() != 2 {
+        return 1;
+    }
+
+    Handle<et.Entity> looked_up = by_name.get("hero") else h_boss;
+    et.Entity found_hero = pool.get(looked_up) else { id: 0, hp: 0 };
+    et.Entity found_boss = pool.get(h_boss) else { id: 0, hp: 0 };
+
+    // Remove hero and confirm stale handle safely yields none.
+    if !pool.remove(h_hero) {
+        return 2;
+    }
+    int stale_id = 0;
+    if pool.get(h_hero) |e| {
+        stale_id = e.id;
+    }
+    if stale_id != 0 {
+        return 3;
+    }
+
+    Task<int> t = spawn et.total_hp(found_hero.hp, found_boss.hp);
+    int sum = t.wait();
+    if sum != 42 {
+        return 4;
+    }
+
+    println("ecs_demo ok: total_hp=42");
+    return 0;
+}

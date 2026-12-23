@@ -1,0 +1,8 @@
+pub copy struct Entity {
+    int id;
+    int hp;
+}
+
+pub int total_hp(int a, int b) {
+    return a + b;
+}
