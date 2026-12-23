@@ -177,8 +177,8 @@ static const char* checked_assign_helper(const std::string& op, const std::strin
 }
 
 static bool is_droppable_type(const std::string& t) {
-    return t == "Arena" || is_list_type(t) || is_channel_type(t) ||
-           is_pool_type(t) || is_map_type(t);
+    return t == "Arena" || t == "string" || t == "str" ||
+           is_list_type(t) || is_channel_type(t) || is_pool_type(t) || is_map_type(t);
 }
 
 struct DropVar {
@@ -224,6 +224,7 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx);
 static void emit_drop_var(std::ostringstream& out, const DropVar& v, int depth) {
     emit_indent(out, depth);
     if (v.type == "Arena") out << "ys_arena_free(&" << v.name << ");\n";
+    else if (v.type == "string" || v.type == "str") out << "ys_string_free(&" << v.name << ");\n";
     else if (is_channel_type(v.type)) out << "ys_channel_free(&" << v.name << ");\n";
     else if (is_pool_type(v.type)) out << "ys_pool_free(&" << v.name << ");\n";
     else if (is_map_type(v.type)) out << "ys_map_free(&" << v.name << ");\n";
