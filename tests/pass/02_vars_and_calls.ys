@@ -1,0 +1,10 @@
+// expect_exit: 25
+int main() {
+    const int base = 5;
+    int result = square(base);
+    return result;
+}
+
+int square(int n) {
+    return n * n;
+}

@@ -18,8 +18,10 @@ private:
     const Token& advance();
     bool match(TokenKind kind);
     const Token& expect(TokenKind kind, const char* what);
+    void sync_stmt();
 
     FnDecl parse_fn();
+    std::vector<std::unique_ptr<Stmt>> parse_block();
     std::unique_ptr<Stmt> parse_stmt();
     std::unique_ptr<Expr> parse_expr(int min_prec = 0);
     std::unique_ptr<Expr> parse_primary();

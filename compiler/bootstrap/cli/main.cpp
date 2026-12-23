@@ -2,6 +2,7 @@
 #include "diag.hpp"
 #include "lexer.hpp"
 #include "parser.hpp"
+#include "sema.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -60,6 +61,10 @@ int main(int argc, char** argv) {
 
     ysc::Parser parser(tokens, diags);
     auto prog = parser.parse_program();
+
+    if (diags.empty()) {
+        ysc::check_program(prog, diags);
+    }
 
     if (!diags.empty()) {
         if (json) diags.print_json();

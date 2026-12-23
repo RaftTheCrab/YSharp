@@ -4,6 +4,21 @@
 
 namespace ysc {
 
+static TokenKind lookup_keyword(std::string_view text) {
+    if (text == "const")    return TokenKind::KwConst;
+    if (text == "return")   return TokenKind::KwReturn;
+    if (text == "if")       return TokenKind::KwIf;
+    if (text == "else")     return TokenKind::KwElse;
+    if (text == "while")    return TokenKind::KwWhile;
+    if (text == "for")      return TokenKind::KwFor;
+    if (text == "in")       return TokenKind::KwIn;
+    if (text == "break")    return TokenKind::KwBreak;
+    if (text == "continue") return TokenKind::KwContinue;
+    if (text == "true")     return TokenKind::KwTrue;
+    if (text == "false")    return TokenKind::KwFalse;
+    return TokenKind::Ident;
+}
+
 Lexer::Lexer(std::string file, std::string_view src, DiagList& diags)
     : file_(std::move(file)), src_(src), diags_(diags) {}
 
@@ -63,8 +78,7 @@ Token Lexer::read_ident() {
         advance();
     }
     std::string_view text = src_.substr(start, pos_ - start);
-    TokenKind kind = (text == "return") ? TokenKind::KwReturn : TokenKind::Ident;
-    return {kind, text, span};
+    return {lookup_keyword(text), text, span};
 }
 
 Token Lexer::read_number() {
@@ -96,19 +110,45 @@ std::vector<Token> Lexer::tokenize() {
         }
 
         SourceSpan span{file_, line_, col_};
+        size_t start = pos_;
+        char n = peek(1);
+
+        auto push2 = [&](TokenKind kind) {
+            advance();
+            advance();
+            tokens.push_back({kind, src_.substr(start, 2), span});
+        };
+
+        if (c == '=' && n == '=') { push2(TokenKind::EqEq); continue; }
+        if (c == '!' && n == '=') { push2(TokenKind::NotEq); continue; }
+        if (c == '<' && n == '=') { push2(TokenKind::LtEq); continue; }
+        if (c == '>' && n == '=') { push2(TokenKind::GtEq); continue; }
+        if (c == '&' && n == '&') { push2(TokenKind::AndAnd); continue; }
+        if (c == '|' && n == '|') { push2(TokenKind::OrOr); continue; }
+        if (c == '.' && n == '.') { push2(TokenKind::DotDot); continue; }
+        if (c == '+' && n == '=') { push2(TokenKind::PlusAssign); continue; }
+        if (c == '-' && n == '=') { push2(TokenKind::MinusAssign); continue; }
+        if (c == '*' && n == '=') { push2(TokenKind::StarAssign); continue; }
+        if (c == '/' && n == '=') { push2(TokenKind::SlashAssign); continue; }
+
         advance();
-        std::string_view ch = src_.substr(pos_ - 1, 1);
+        std::string_view ch = src_.substr(start, 1);
         switch (c) {
             case '(': tokens.push_back({TokenKind::LParen, ch, span}); break;
             case ')': tokens.push_back({TokenKind::RParen, ch, span}); break;
             case '{': tokens.push_back({TokenKind::LBrace, ch, span}); break;
             case '}': tokens.push_back({TokenKind::RBrace, ch, span}); break;
+            case ',': tokens.push_back({TokenKind::Comma, ch, span}); break;
             case ';': tokens.push_back({TokenKind::Semicolon, ch, span}); break;
+            case '=': tokens.push_back({TokenKind::Assign, ch, span}); break;
             case '+': tokens.push_back({TokenKind::Plus, ch, span}); break;
             case '-': tokens.push_back({TokenKind::Minus, ch, span}); break;
             case '*': tokens.push_back({TokenKind::Star, ch, span}); break;
             case '/': tokens.push_back({TokenKind::Slash, ch, span}); break;
             case '%': tokens.push_back({TokenKind::Percent, ch, span}); break;
+            case '<': tokens.push_back({TokenKind::Lt, ch, span}); break;
+            case '>': tokens.push_back({TokenKind::Gt, ch, span}); break;
+            case '!': tokens.push_back({TokenKind::Bang, ch, span}); break;
             default:
                 diags_.error("E0102", span, std::string("unexpected character '") + c + "'");
                 tokens.push_back({TokenKind::Invalid, ch, span});

@@ -1,0 +1,15 @@
+// expect_exit: 55
+int main() {
+    int sum = 0;
+    for i in 1..11 {
+        sum += i;
+    }
+    int k = 0;
+    while k < 10 {
+        k += 1;
+        if k == 5 {
+            break;
+        }
+    }
+    return sum + k - 5;
+}
