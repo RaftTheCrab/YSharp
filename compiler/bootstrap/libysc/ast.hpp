@@ -30,11 +30,13 @@ struct Expr {
     enum class Kind {
         IntLit,
         FloatLit,
+        StringLit,
         BoolLit,
         Var,
         Unary,
         Binary,
         Call,
+        MethodCall,
         Cast,
         FieldAccess,
         StructLit,
@@ -129,6 +131,7 @@ struct Param {
 };
 
 struct FnDecl {
+    std::string owner_type; // non-empty for methods inside `impl Type`
     std::string return_type;
     std::string name;
     SourceSpan span;
@@ -136,9 +139,25 @@ struct FnDecl {
     std::vector<std::unique_ptr<Stmt>> body;
 };
 
+struct ImplDecl {
+    std::string target_type;
+    SourceSpan span;
+    std::vector<FnDecl> methods;
+};
+
+struct GlobalDecl {
+    bool is_const = false;
+    std::string type;
+    std::string name;
+    SourceSpan span;
+    std::unique_ptr<Expr> init;
+};
+
 struct Program {
     std::vector<StructDecl> structs;
     std::vector<EnumDecl> enums;
+    std::vector<GlobalDecl> globals;
+    std::vector<ImplDecl> impls;
     std::vector<FnDecl> functions;
 };
 

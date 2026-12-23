@@ -1,0 +1,8 @@
+// expect_error: E0204
+copy struct Bad {
+    string name;
+}
+
+int main() {
+    return 0;
+}

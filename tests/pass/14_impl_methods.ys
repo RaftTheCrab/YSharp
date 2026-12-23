@@ -1,0 +1,28 @@
+// expect_exit: 42
+struct Counter {
+    int value;
+}
+
+impl Counter {
+    int get(self) {
+        return self.value;
+    }
+
+    void add(mut self, int n) {
+        self.value += n;
+    }
+
+    int consume(take self) {
+        return self.value;
+    }
+}
+
+int main() {
+    Counter c = { value: 10 };
+    c.add(32);
+    int check = c.get();
+    if check == 42 {
+        return c.consume();
+    }
+    return 0;
+}

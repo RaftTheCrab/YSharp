@@ -13,10 +13,12 @@ enum class TokenKind {
     Ident,
     IntLit,
     FloatLit,
+    StringLit,
     KwConst,
     KwCopy,
     KwStruct,
     KwEnum,
+    KwImpl,
     KwMatch,
     KwMut,
     KwTake,
@@ -87,6 +89,7 @@ private:
     void skip_ws_and_comments();
     Token read_ident();
     Token read_number();
+    Token read_string();
 
     std::string file_;
     std::string_view src_;

@@ -1,0 +1,6 @@
+// expect_error: E0307
+int counter = 0;
+
+int main() {
+    return counter;
+}

@@ -1,0 +1,15 @@
+// expect_exit: 0
+int main() {
+    string greeting = "hello, world\n";
+    str same = "hello, world\n";
+    print(greeting);
+    if greeting == same {
+        println("match");
+    }
+    if greeting != "other" {
+        println(42);
+        println(3.5);
+        println(true);
+    }
+    return 0;
+}

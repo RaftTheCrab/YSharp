@@ -81,8 +81,42 @@ Program Parser::parse_program() {
             prog.structs.push_back(parse_struct(false));
         } else if (peek().kind == TokenKind::KwEnum) {
             prog.enums.push_back(parse_enum(false));
+        } else if (peek().kind == TokenKind::KwImpl) {
+            prog.impls.push_back(parse_impl());
+        } else if (peek().kind == TokenKind::KwConst) {
+            GlobalDecl g;
+            g.span = advance().span;
+            g.is_const = true;
+            g.type = std::string(expect(TokenKind::Ident, "type").text);
+            g.name = std::string(expect(TokenKind::Ident, "constant name").text);
+            expect(TokenKind::Assign, "'='");
+            g.init = parse_expr();
+            expect(TokenKind::Semicolon, "';'");
+            prog.globals.push_back(std::move(g));
         } else if (peek().kind == TokenKind::Ident) {
-            prog.functions.push_back(parse_fn());
+            // Distinguish top-level variable declaration (rejected by S7) from function decl.
+            size_t look = 1;
+            if (peek(look).kind == TokenKind::Question) ++look;
+            if (peek(look).kind == TokenKind::Bang) {
+                ++look;
+                if (peek(look).kind == TokenKind::Ident) ++look;
+                if (peek(look).kind == TokenKind::Question) ++look;
+            }
+            if (peek(look).kind == TokenKind::Ident &&
+                (peek(look + 1).kind == TokenKind::Assign || peek(look + 1).kind == TokenKind::Semicolon)) {
+                GlobalDecl g;
+                g.is_const = false;
+                g.type = std::string(advance().text);
+                if (match(TokenKind::Question)) g.type += "?";
+                const Token& vname = expect(TokenKind::Ident, "variable name");
+                g.name = std::string(vname.text);
+                g.span = vname.span;
+                if (match(TokenKind::Assign)) g.init = parse_expr();
+                expect(TokenKind::Semicolon, "';'");
+                prog.globals.push_back(std::move(g));
+            } else {
+                prog.functions.push_back(parse_fn());
+            }
         } else {
             diags_.error("E0104", peek().span, "expected top-level declaration");
             advance();
@@ -143,8 +177,23 @@ StructDecl Parser::parse_struct(bool is_copy) {
     return sd;
 }
 
-FnDecl Parser::parse_fn() {
+ImplDecl Parser::parse_impl() {
+    ImplDecl imp;
+    expect(TokenKind::KwImpl, "'impl'");
+    const Token& target = expect(TokenKind::Ident, "type name");
+    imp.target_type = std::string(target.text);
+    imp.span = target.span;
+    expect(TokenKind::LBrace, "'{'");
+    while (peek().kind != TokenKind::RBrace && peek().kind != TokenKind::Eof) {
+        imp.methods.push_back(parse_fn(imp.target_type));
+    }
+    expect(TokenKind::RBrace, "'}'");
+    return imp;
+}
+
+FnDecl Parser::parse_fn(const std::string& owner_type) {
     FnDecl fn;
+    fn.owner_type = owner_type;
     const Token& ret = expect(TokenKind::Ident, "return type");
     std::string ret_type = std::string(ret.text);
     if (match(TokenKind::Question)) ret_type += "?";
@@ -165,11 +214,17 @@ FnDecl Parser::parse_fn() {
             PassMode mode = PassMode::Borrow;
             if (match(TokenKind::KwMut)) mode = PassMode::Mut;
             else if (match(TokenKind::KwTake)) mode = PassMode::Take;
-            const Token& ptype = expect(TokenKind::Ident, "parameter type");
-            std::string pt = std::string(ptype.text);
-            if (match(TokenKind::Question)) pt += "?";
-            const Token& pname = expect(TokenKind::Ident, "parameter name");
-            fn.params.push_back({mode, std::move(pt), std::string(pname.text), pname.span});
+            if (!owner_type.empty() && peek().kind == TokenKind::Ident && peek().text == "self" &&
+                (peek(1).kind == TokenKind::Comma || peek(1).kind == TokenKind::RParen)) {
+                const Token& self_tok = advance();
+                fn.params.push_back({mode, owner_type, "self", self_tok.span});
+            } else {
+                const Token& ptype = expect(TokenKind::Ident, "parameter type");
+                std::string pt = std::string(ptype.text);
+                if (match(TokenKind::Question)) pt += "?";
+                const Token& pname = expect(TokenKind::Ident, "parameter name");
+                fn.params.push_back({mode, std::move(pt), std::string(pname.text), pname.span});
+            }
             if (!match(TokenKind::Comma)) break;
         }
     }
@@ -462,12 +517,19 @@ std::unique_ptr<Expr> Parser::parse_postfix() {
         }
         if (match(TokenKind::Dot)) {
             const Token& field = expect(TokenKind::Ident, "field or variant name");
-            if (match(TokenKind::LParen) && e->kind == Expr::Kind::Var) {
+            if (match(TokenKind::LParen)) {
                 auto init = std::make_unique<Expr>();
-                init->kind = Expr::Kind::EnumInit;
                 init->span = field.span;
-                init->name = e->name;
-                init->variant = std::string(field.text);
+                if (e->kind == Expr::Kind::Var) {
+                    // Resolved in sema as EnumInit (if enum name) or MethodCall (if var).
+                    init->kind = Expr::Kind::EnumInit;
+                    init->name = e->name;
+                    init->variant = std::string(field.text);
+                } else {
+                    init->kind = Expr::Kind::MethodCall;
+                    init->lhs = std::move(e);
+                    init->name = std::string(field.text);
+                }
                 if (peek().kind != TokenKind::RParen) {
                     while (true) {
                         PassMode mode = PassMode::Borrow;
@@ -498,6 +560,38 @@ std::unique_ptr<Expr> Parser::parse_postfix() {
 
 std::unique_ptr<Expr> Parser::parse_primary() {
     const Token& t = peek();
+    if (t.kind == TokenKind::StringLit) {
+        advance();
+        std::string decoded;
+        std::string_view sv = t.text;
+        if (sv.size() >= 2 && sv.front() == '"' && sv.back() == '"') {
+            sv = sv.substr(1, sv.size() - 2);
+        }
+        for (size_t i = 0; i < sv.size(); ++i) {
+            if (sv[i] == '\\' && i + 1 < sv.size()) {
+                char next = sv[++i];
+                switch (next) {
+                    case 'n':  decoded += '\n'; break;
+                    case 'r':  decoded += '\r'; break;
+                    case 't':  decoded += '\t'; break;
+                    case '\\': decoded += '\\'; break;
+                    case '"':  decoded += '"'; break;
+                    case '0':  decoded += '\0'; break;
+                    default:
+                        diags_.error("E0102", t.span, std::string("unknown escape '\\") + next + "'");
+                        decoded += next;
+                        break;
+                }
+            } else {
+                decoded += sv[i];
+            }
+        }
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::StringLit;
+        e->span = t.span;
+        e->raw_lit = std::move(decoded);
+        return e;
+    }
     if (t.kind == TokenKind::FloatLit) {
         advance();
         std::string clean;

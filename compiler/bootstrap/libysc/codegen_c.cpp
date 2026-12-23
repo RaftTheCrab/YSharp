@@ -1,5 +1,6 @@
 #include "codegen_c.hpp"
 
+#include <cstdio>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -49,6 +50,7 @@ static std::string map_type(const std::string& t) {
     if (t == "usize") return "size_t";
     if (t == "float" || t == "float32") return "float";
     if (t == "float64") return "double";
+    if (t == "string" || t == "str") return "ys_string";
     if (t == "bool") return "bool";
     if (t == "void") return "void";
     return "ys_" + t;
@@ -99,6 +101,31 @@ struct EmitCtx {
 static void emit_indent(std::ostringstream& out, int depth);
 static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx);
 
+static std::string escape_c_string(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size() + 2);
+    for (unsigned char c : raw) {
+        switch (c) {
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\\': out += "\\\\"; break;
+            case '"':  out += "\\\""; break;
+            case '\0': out += "\\0"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[5];
+                    snprintf(buf, sizeof(buf), "\\x%02x", c);
+                    out += buf;
+                } else {
+                    out += static_cast<char>(c);
+                }
+                break;
+        }
+    }
+    return out;
+}
+
 static void emit_expr(std::ostringstream& out, const Expr& e, EmitCtx& ctx) {
     if (!e.wrap_res_type.empty() && e.kind != Expr::Kind::Try) {
         out << "(" << map_type(e.wrap_res_type) << "){ .is_ok = true, .data.ok = ";
@@ -143,6 +170,9 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
         case Expr::Kind::FloatLit:
             if (e.resolved_type == "float64") out << e.raw_lit;
             else out << "((float)" << e.raw_lit << ")";
+            break;
+        case Expr::Kind::StringLit:
+            out << "ys_str_lit(\"" << escape_c_string(e.raw_lit) << "\", " << e.raw_lit.size() << ")";
             break;
         case Expr::Kind::BoolLit:
             out << (e.bool_val ? "true" : "false");
@@ -289,7 +319,15 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
             out << ")";
             break;
         case Expr::Kind::Binary:
-            if (const char* helper = checked_bin_helper(e.op, e.resolved_type)) {
+            if ((e.op == "==" || e.op == "!=") && e.resolved_type == "string") {
+                if (e.op == "!=") out << "(!";
+                out << "ys_str_eq(";
+                emit_expr(out, *e.lhs, ctx);
+                out << ", ";
+                emit_expr(out, *e.rhs, ctx);
+                out << ")";
+                if (e.op == "!=") out << ")";
+            } else if (const char* helper = checked_bin_helper(e.op, e.resolved_type)) {
                 out << helper << "(";
                 emit_expr(out, *e.lhs, ctx);
                 out << ", ";
@@ -306,7 +344,57 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
                 out << ")";
             }
             break;
+        case Expr::Kind::MethodCall: {
+            PassMode self_mode = static_cast<PassMode>(e.int_val);
+            out << "ys_" << e.resolved_type << "_" << e.name << "(";
+            if (self_mode == PassMode::Mut) {
+                if (e.lhs->kind == Expr::Kind::Var && ctx.mut_params.count(e.lhs->name)) {
+                    out << e.lhs->name;
+                } else {
+                    out << "&(";
+                    emit_expr(out, *e.lhs, ctx);
+                    out << ")";
+                }
+            } else {
+                emit_expr(out, *e.lhs, ctx);
+            }
+            for (size_t i = 0; i < e.args.size(); ++i) {
+                out << ", ";
+                const CallArg& arg = e.args[i];
+                if (arg.mode == PassMode::Mut) {
+                    if (arg.value->kind == Expr::Kind::Var && ctx.mut_params.count(arg.value->name)) {
+                        out << arg.value->name;
+                    } else {
+                        out << "&(";
+                        emit_expr(out, *arg.value, ctx);
+                        out << ")";
+                    }
+                } else {
+                    emit_expr(out, *arg.value, ctx);
+                }
+            }
+            out << ")";
+            break;
+        }
         case Expr::Kind::Call:
+            if (e.name == "print" || e.name == "println" || e.name == "eprint") {
+                const std::string& at = e.resolved_type;
+                if (e.name == "eprint") {
+                    out << "ys_eprint_str(";
+                } else {
+                    std::string prefix = (e.name == "println") ? "ys_println_" : "ys_print_";
+                    if (at == "string") out << prefix << "str(";
+                    else if (at == "bool") out << prefix << "bool(";
+                    else if (at == "float" || at == "float32" || at == "float64") out << prefix << "f64((double)(";
+                    else if (at == "uint8" || at == "uint16" || at == "uint32" ||
+                             at == "uint64" || at == "usize") out << prefix << "u64((uint64_t)(";
+                    else out << prefix << "i64((int64_t)(";
+                }
+                emit_expr(out, *e.args[0].value, ctx);
+                if (e.name != "eprint" && at != "string" && at != "bool") out << ")";
+                out << ")";
+                break;
+            }
             out << "ys_" << e.name << "(";
             for (size_t i = 0; i < e.args.size(); ++i) {
                 if (i > 0) out << ", ";
@@ -549,11 +637,15 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
 
 // Non-main functions use a ys_ prefix to avoid colliding with C keywords or libc symbols.
 static void emit_fn_sig(std::ostringstream& out, const FnDecl& fn) {
-    if (fn.name == "main") {
+    if (fn.owner_type.empty() && fn.name == "main") {
         out << "int main(void)";
         return;
     }
-    out << map_type(fn.return_type) << " ys_" << fn.name << "(";
+    if (!fn.owner_type.empty()) {
+        out << map_type(fn.return_type) << " ys_" << fn.owner_type << "_" << fn.name << "(";
+    } else {
+        out << map_type(fn.return_type) << " ys_" << fn.name << "(";
+    }
     if (fn.params.empty()) {
         out << "void";
     } else {
@@ -603,6 +695,21 @@ std::string emit_c17(const Program& prog) {
 
     std::unordered_set<std::string> opt_types;
     std::unordered_set<std::string> res_types;
+    for (const auto& imp : prog.impls) {
+        for (const auto& m : imp.methods) {
+            if (is_res(m.return_type)) {
+                res_types.insert(m.return_type);
+            } else if (!m.return_type.empty() && m.return_type.back() == '?') {
+                opt_types.insert(m.return_type.substr(0, m.return_type.size() - 1));
+            }
+            for (const auto& p : m.params) {
+                if (!p.type.empty() && p.type.back() == '?') {
+                    opt_types.insert(p.type.substr(0, p.type.size() - 1));
+                }
+            }
+            for (const auto& s : m.body) collect_types_stmt(*s, opt_types, res_types);
+        }
+    }
     for (const auto& fn : prog.functions) {
         if (is_res(fn.return_type)) {
             res_types.insert(fn.return_type);
@@ -690,14 +797,50 @@ std::string emit_c17(const Program& prog) {
         out << "} " << name << ";\n\n";
     }
 
-    // Forward declarations allow calling functions defined later in the file.
+    for (const auto& g : prog.globals) {
+        if (!g.is_const || !g.init) continue;
+        out << "static const " << map_type(g.type) << " " << g.name << " = ";
+        if (g.init->kind == Expr::Kind::StringLit) {
+            out << "{ \"" << escape_c_string(g.init->raw_lit) << "\", " << g.init->raw_lit.size() << ", 0 }";
+        } else {
+            EmitCtx gctx;
+            gctx.enums = &enum_map;
+            emit_expr(out, *g.init, gctx);
+        }
+        out << ";\n";
+    }
+    if (!prog.globals.empty()) out << "\n";
+
+    // Forward declarations allow calling functions/methods defined later in the file.
+    for (const auto& imp : prog.impls) {
+        for (const auto& m : imp.methods) {
+            emit_fn_sig(out, m);
+            out << ";\n";
+        }
+    }
     for (const auto& fn : prog.functions) {
         if (fn.name == "main") continue;
         emit_fn_sig(out, fn);
         out << ";\n";
     }
-    if (!prog.functions.empty()) out << "\n";
+    if (!prog.impls.empty() || !prog.functions.empty()) out << "\n";
 
+    for (const auto& imp : prog.impls) {
+        for (const auto& m : imp.methods) {
+            EmitCtx ctx;
+            ctx.enums = &enum_map;
+            ctx.current_ret = m.return_type;
+            for (const auto& p : m.params) {
+                if (p.mode == PassMode::Mut) ctx.mut_params.insert(p.name);
+            }
+            emit_fn_sig(out, m);
+            out << " {\n";
+            for (const auto& stmt : m.body) {
+                emit_stmt(out, *stmt, 1, ctx);
+            }
+            out << "}\n\n";
+        }
+    }
     for (const auto& fn : prog.functions) {
         EmitCtx ctx;
         ctx.enums = &enum_map;

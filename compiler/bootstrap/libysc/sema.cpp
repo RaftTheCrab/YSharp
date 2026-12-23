@@ -73,6 +73,7 @@ static std::string canon_type(const std::string& t) {
     if (is_opt(t)) return canon_type(opt_inner(t)) + "?";
     if (t == "int32") return "int";
     if (t == "float32") return "float";
+    if (t == "str") return "string";
     return t;
 }
 
@@ -116,6 +117,19 @@ public:
             }
             fns_[fn.name] = {fn.return_type, std::move(pmodes), std::move(ptypes)};
         }
+        for (const auto& imp : prog.impls) {
+            for (const auto& m : imp.methods) {
+                std::vector<PassMode> pmodes;
+                std::vector<std::string> ptypes;
+                pmodes.reserve(m.params.size());
+                ptypes.reserve(m.params.size());
+                for (const auto& p : m.params) {
+                    pmodes.push_back(p.mode);
+                    ptypes.push_back(p.type);
+                }
+                methods_[imp.target_type + "::" + m.name] = {m.return_type, std::move(pmodes), std::move(ptypes)};
+            }
+        }
     }
 
     void check(Program& prog) {
@@ -125,12 +139,41 @@ public:
         for (const auto& ed : prog.enums) {
             check_enum(ed);
         }
+        push_scope();
+        for (auto& g : prog.globals) {
+            check_global(g);
+        }
+        for (auto& imp : prog.impls) {
+            if (!is_known_type(imp.target_type)) {
+                diags_.error("E0203", imp.span, "unknown impl target type '" + imp.target_type + "'");
+            }
+            for (auto& m : imp.methods) {
+                check_fn(m);
+            }
+        }
         for (auto& fn : prog.functions) {
             check_fn(fn);
         }
+        pop_scope();
     }
 
 private:
+    void check_global(GlobalDecl& g) {
+        if (!g.is_const) {
+            diags_.error("E0307", g.span,
+                         "top-level variable '" + g.name + "' must be 'const' (rule S7)");
+        }
+        if (!is_known_type(g.type)) {
+            diags_.error("E0203", g.span, "unknown type '" + g.type + "'");
+        }
+        if (g.init) {
+            std::string et = check_expr(*g.init, g.type);
+            check_assignable(*g.init, et, g.type, g.span, "type mismatch");
+        } else {
+            diags_.error("E0304", g.span, "const global '" + g.name + "' must have an initializer");
+        }
+        declare(g.name, {g.type, true, InitState::Init, -1});
+    }
     bool is_copy_type(const std::string& type) const {
         if (is_result(type)) return is_copy_type(result_ok(type)) && is_copy_type(result_err(type));
         if (is_opt(type)) return is_copy_type(opt_inner(type));
@@ -145,6 +188,7 @@ private:
         if (is_result(type)) return is_known_type(result_ok(type)) && is_known_type(result_err(type));
         if (is_opt(type)) return is_known_type(opt_inner(type));
         return is_numeric_type(type) || type == "bool" || type == "void" ||
+               type == "string" || type == "str" ||
                structs_.count(type) > 0 || enums_.count(type) > 0;
     }
 
@@ -587,6 +631,8 @@ private:
                 e.resolved_type = t;
                 return t;
             }
+            case Expr::Kind::StringLit:
+                return "string";
             case Expr::Kind::BoolLit: return "bool";
             case Expr::Kind::NoneLit:
                 if (!is_opt(expected)) {
@@ -715,7 +761,19 @@ private:
             case Expr::Kind::EnumInit: {
                 auto it = enums_.find(e.name);
                 if (it == enums_.end()) {
-                    diags_.error("E0203", e.span, "unknown enum '" + e.name + "'");
+                    // Rewrite `var.method(args)` into MethodCall.
+                    if (lookup(e.name)) {
+                        auto recv = std::make_unique<Expr>();
+                        recv->kind = Expr::Kind::Var;
+                        recv->span = e.span;
+                        recv->name = e.name;
+                        e.kind = Expr::Kind::MethodCall;
+                        e.lhs = std::move(recv);
+                        e.name = e.variant;
+                        e.variant.clear();
+                        return check_method_call(e);
+                    }
+                    diags_.error("E0203", e.span, "unknown enum or variable '" + e.name + "'");
                     return "";
                 }
                 const EnumVariant* v = find_variant(e.name, e.variant);
@@ -815,6 +873,7 @@ private:
                     if (!lt.empty() && !rt.empty() && !same_type(lt, rt)) {
                         diags_.error("E0201", e.span, "cannot compare '" + lt + "' with '" + rt + "'");
                     }
+                    e.resolved_type = canon_type(lt);
                     return "bool";
                 }
                 if (e.op == "<" || e.op == "<=" || e.op == ">" || e.op == ">=") {
@@ -847,7 +906,31 @@ private:
                 e.resolved_type = lt;
                 return lt;
             }
+            case Expr::Kind::MethodCall:
+                return check_method_call(e);
             case Expr::Kind::Call: {
+                if (e.name == "print" || e.name == "println" || e.name == "eprint") {
+                    if (e.args.size() != 1) {
+                        diags_.error("E0203", e.span, "'" + e.name + "' expects exactly 1 argument");
+                        return "void";
+                    }
+                    if (e.args[0].mode != PassMode::Borrow) {
+                        diags_.error("E0302", e.args[0].span,
+                                     "'" + e.name + "' borrows its argument (omit 'mut'/'take')");
+                    }
+                    std::string at = canon_type(check_expr(*e.args[0].value, ""));
+                    if (e.name == "eprint") {
+                        if (!at.empty() && at != "string") {
+                            diags_.error("E0201", e.args[0].value->span,
+                                         "'eprint' expects 'string', got '" + at + "'");
+                        }
+                    } else if (!at.empty() && at != "string" && at != "bool" && !is_numeric_type(at)) {
+                        diags_.error("E0201", e.args[0].value->span,
+                                     "'" + e.name + "' does not support type '" + at + "'");
+                    }
+                    e.resolved_type = at;
+                    return "void";
+                }
                 if (is_numeric_type(e.name)) {
                     if (e.args.size() != 1) {
                         diags_.error("E0201", e.span,
@@ -934,10 +1017,100 @@ private:
         return "";
     }
 
+    std::string check_method_call(Expr& e) {
+        std::string recv_type = check_expr(*e.lhs, "");
+        if (recv_type.empty()) return "";
+        std::string key = recv_type + "::" + e.name;
+        auto it = methods_.find(key);
+        if (it == methods_.end()) {
+            diags_.error("E0203", e.span,
+                         "type '" + recv_type + "' has no method '" + e.name + "'");
+            return "";
+        }
+        const FnSig& sig = it->second;
+        if (sig.param_types.empty()) {
+            diags_.error("E0203", e.span, "method '" + e.name + "' has no self parameter");
+            return sig.return_type;
+        }
+        PassMode self_mode = sig.param_modes[0];
+        if (e.args.size() + 1 != sig.param_types.size()) {
+            diags_.error("E0203", e.span, "wrong argument count for method '" + e.name + "'");
+            return sig.return_type;
+        }
+
+        std::unordered_set<std::string> exclusive_roots;
+        std::unordered_set<std::string> read_roots;
+        std::vector<std::string> to_move;
+
+        std::string recv_root = root_place(*e.lhs);
+        if (!recv_root.empty()) {
+            if (self_mode == PassMode::Mut) {
+                if (VarInfo* v = lookup(recv_root); v && v->is_const) {
+                    diags_.error("E0308", e.span,
+                                 "cannot call mut method '" + e.name + "' on const variable '" + recv_root + "'");
+                }
+                exclusive_roots.insert(recv_root);
+            } else if (self_mode == PassMode::Take) {
+                exclusive_roots.insert(recv_root);
+                if (!is_copy_type(recv_type)) to_move.push_back(recv_root);
+            } else {
+                read_roots.insert(recv_root);
+            }
+        } else if (self_mode == PassMode::Mut) {
+            diags_.error("E0302", e.span,
+                         "mut method '" + e.name + "' requires a mutable receiver place");
+        }
+
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            const CallArg& arg = e.args[i];
+            PassMode want = sig.param_modes[i + 1];
+            if (arg.mode != want) {
+                diags_.error("E0302", arg.span,
+                             std::string("expected '") + mode_name(want) +
+                             "' at call site, got '" + mode_name(arg.mode) + "'");
+            }
+            std::string at = check_expr(*arg.value, sig.param_types[i + 1]);
+            check_assignable(*arg.value, at, sig.param_types[i + 1], arg.value->span,
+                             "argument type mismatch");
+
+            std::string root = root_place(*arg.value);
+            if (!root.empty()) {
+                if (arg.mode == PassMode::Mut) {
+                    if (VarInfo* v = lookup(root); v && v->is_const) {
+                        diags_.error("E0308", arg.span,
+                                     "cannot borrow const variable '" + root + "' as mut");
+                    }
+                }
+                if (arg.mode == PassMode::Mut || arg.mode == PassMode::Take) {
+                    if (exclusive_roots.count(root) || read_roots.count(root)) {
+                        diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
+                    }
+                    exclusive_roots.insert(root);
+                } else {
+                    if (exclusive_roots.count(root)) {
+                        diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
+                    }
+                    read_roots.insert(root);
+                }
+                if (want == PassMode::Take && !is_copy_type(sig.param_types[i + 1])) {
+                    to_move.push_back(root);
+                }
+            }
+        }
+
+        for (const auto& name : to_move) {
+            if (VarInfo* v = lookup(name)) v->state = InitState::Moved;
+        }
+        e.resolved_type = recv_type;
+        e.int_val = static_cast<int64_t>(self_mode);
+        return sig.return_type;
+    }
+
     DiagList& diags_;
     std::unordered_map<std::string, const StructDecl*> structs_;
     std::unordered_map<std::string, const EnumDecl*> enums_;
     std::unordered_map<std::string, FnSig> fns_;
+    std::unordered_map<std::string, FnSig> methods_;
     std::vector<Scope> scopes_;
     std::string current_ret_;
 };

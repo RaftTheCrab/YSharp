@@ -1,0 +1,12 @@
+// expect_exit: 42
+const int BASE = 40;
+const int BONUS = 2;
+const float64 PI = 3.14159;
+const string TAG = "ok";
+
+int main() {
+    if PI > 3.0 && TAG == "ok" {
+        return BASE + BONUS;
+    }
+    return 0;
+}

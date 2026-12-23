@@ -9,6 +9,7 @@ static TokenKind lookup_keyword(std::string_view text) {
     if (text == "copy")     return TokenKind::KwCopy;
     if (text == "struct")   return TokenKind::KwStruct;
     if (text == "enum")     return TokenKind::KwEnum;
+    if (text == "impl")     return TokenKind::KwImpl;
     if (text == "match")    return TokenKind::KwMatch;
     if (text == "mut")      return TokenKind::KwMut;
     if (text == "take")     return TokenKind::KwTake;
@@ -120,6 +121,25 @@ Token Lexer::read_number() {
     return {is_float ? TokenKind::FloatLit : TokenKind::IntLit, src_.substr(start, pos_ - start), span};
 }
 
+Token Lexer::read_string() {
+    SourceSpan span{file_, line_, col_};
+    size_t start = pos_;
+    advance(); // opening '"'
+    while (pos_ < src_.size() && peek() != '"') {
+        if (peek() == '\\') {
+            advance();
+            if (pos_ >= src_.size()) break;
+        }
+        advance();
+    }
+    if (pos_ >= src_.size()) {
+        diags_.error("E0101", span, "unterminated string literal");
+        return {TokenKind::StringLit, src_.substr(start, pos_ - start), span};
+    }
+    advance(); // closing '"'
+    return {TokenKind::StringLit, src_.substr(start, pos_ - start), span};
+}
+
 std::vector<Token> Lexer::tokenize() {
     std::vector<Token> tokens;
     while (true) {
@@ -136,6 +156,10 @@ std::vector<Token> Lexer::tokenize() {
         }
         if (std::isdigit(static_cast<unsigned char>(c))) {
             tokens.push_back(read_number());
+            continue;
+        }
+        if (c == '"') {
+            tokens.push_back(read_string());
             continue;
         }
 
