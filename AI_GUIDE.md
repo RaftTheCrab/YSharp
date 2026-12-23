@@ -17,7 +17,8 @@ Compact reference generated from `errors/catalog.toml`.
 - Types: `int` (i32), `int8`–`int64`, `uint8`–`uint64`, `usize`, `float` (f32), `float64`, `bool`, `string`, `void`.
 - Ownership: default borrow; call sites require `mut` / `take` for matching params.
 - Errors: `T?` (`none`, `else`, `if opt |v|`), `T ! E` (`fail`, `try`, `else`).
-- Modules: `import mod[.sub] [as alias];`, export with `pub`, qualified types `mod.Type`.
+- Modules: `import mod[.sub] [as alias];`, export with `pub`, qualified types `mod.Type`, `spawn mod.fn(...)`.
+- Collections: `Arena`, `List<T>`, `Pool<T>`/`Handle<T>`, `Map<K, V>` (`int`/`int64`/`string` keys).
 - Concurrency: `spawn fn(args...)` -> `Task<T>` (`.wait()`), `Channel<T>.bounded(cap)`.
 - C interop: `import c "header.h" [as alias];` (calls require `unsafe { ... }`).
 

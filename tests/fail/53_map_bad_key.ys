@@ -1,0 +1,5 @@
+// expect_error: E0201
+int main() {
+    Map<float, int> m = Map<float, int>.new();
+    return 0;
+}
