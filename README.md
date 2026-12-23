@@ -32,8 +32,8 @@ python tools\ysharp.py {check,build,run,format,lsp,test,explain,catalog-check}
 - Runtime header: `runtime/include/ys_runtime.h` (C17: `ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `<math.h>`, `ys_string`, `ys_arena_t`, `ys_list_t`, `ys_task_t`, `ys_channel_t`).
 - Emitted error codes: `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0308`, `E0401`–`E0402`, `E0501`–`E0502`, `E0601`–`E0603`.
 
-**Remaining / not yet implemented:**
-- Full C header preprocessing (`cl /EP`), and LSP rename / inlay hints.
+**Bootstrap status:**
+- All Phase 0–2 core language features, concurrency (`spawn`/`Task<T>`, `Channel<T>`), `import c` with optional `cl /EP` preprocessing, `errors/catalog.toml`, `tools/ysfmt.py`, `tools/yslsp.py` (Stages 1–5), and `tools/ysharp.py` are in place. Next long-term work is in [`Plan/09-roadmap-and-versions.md`](Plan/09-roadmap-and-versions.md) (graphics/UI/physics/Android libraries, VS Code extension, and v2 self-hosting).
 
 ## Quick look
 ```

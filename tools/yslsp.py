@@ -158,6 +158,22 @@ def find_references(uri: str, text: str, sym: str) -> list[dict]:
     return refs
 
 
+def compute_inlay_hints(text: str) -> list[dict]:
+    """Emit simple parameter-mode hints for `mut`/`take` call arguments."""
+    hints: list[dict] = []
+    for line_idx, line in enumerate(text.splitlines()):
+        for m in re.finditer(r"\b(mut|take)\s+([A-Za-z_]\w*)", line):
+            hints.append(
+                {
+                    "position": {"line": line_idx, "character": m.start(1)},
+                    "label": "borrow:" if m.group(1) == "mut" else "move:",
+                    "kind": 2,
+                    "paddingRight": True,
+                }
+            )
+    return hints
+
+
 def publish_diagnostics(uri: str, text: str) -> None:
     send_message(
         {
@@ -190,8 +206,10 @@ def main() -> int:
                             "definitionProvider": True,
                             "completionProvider": {"triggerCharacters": ["."]},
                             "referencesProvider": True,
+                            "renameProvider": True,
+                            "inlayHintProvider": True,
                         },
-                        "serverInfo": {"name": "yslsp", "version": "0.3.0"},
+                        "serverInfo": {"name": "yslsp", "version": "0.4.0"},
                     },
                 }
             )
@@ -287,6 +305,21 @@ def main() -> int:
             text = buffers.get(uri, "")
             sym = word_at(text, int(pos.get("line", 0)), int(pos.get("character", 0)))
             send_message({"jsonrpc": "2.0", "id": msg_id, "result": find_references(uri, text, sym)})
+        elif method == "textDocument/rename":
+            td = params.get("textDocument", {})
+            uri = td.get("uri", "")
+            pos = params.get("position", {})
+            new_name = params.get("newName", "")
+            text = buffers.get(uri, "")
+            sym = word_at(text, int(pos.get("line", 0)), int(pos.get("character", 0)))
+            refs = find_references(uri, text, sym)
+            edits = [{"range": r["range"], "newText": new_name} for r in refs]
+            send_message({"jsonrpc": "2.0", "id": msg_id, "result": {"changes": {uri: edits}}})
+        elif method == "textDocument/inlayHint":
+            td = params.get("textDocument", {})
+            uri = td.get("uri", "")
+            text = buffers.get(uri, "")
+            send_message({"jsonrpc": "2.0", "id": msg_id, "result": compute_inlay_hints(text)})
         elif method == "shutdown":
             send_message({"jsonrpc": "2.0", "id": msg_id, "result": None})
         elif method == "exit":

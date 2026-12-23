@@ -1,6 +1,7 @@
 #include "sema.hpp"
 
 #include <cctype>
+#include <cstdio>
 #include <deque>
 #include <fstream>
 #include <sstream>
@@ -251,6 +252,33 @@ static void parse_c_defines(const std::string& src, const std::string& alias,
             c_consts[alias + "::" + name] = is_float ? "float" : "int";
         }
     }
+}
+
+static bool needs_c_preprocess(const std::string& src) {
+    return src.find("#include") != std::string::npos ||
+           src.find("#if") != std::string::npos;
+}
+
+static std::string preprocess_c_header(const std::string& path) {
+#ifdef _WIN32
+    std::string cmd = "cmd /c \"(if exist C:\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat call C:\\BuildTools\\VC\\Auxiliary\\Build\\vcvars64.bat >nul) && cl /nologo /EP \"" + path + "\" 2>nul\"";
+    FILE* pipe = _popen(cmd.c_str(), "r");
+#else
+    std::string cmd = "clang -E -P \"" + path + "\" 2>/dev/null";
+    FILE* pipe = popen(cmd.c_str(), "r");
+#endif
+    if (!pipe) return "";
+    std::string out;
+    char buf[4096];
+    while (size_t n = std::fread(buf, 1, sizeof(buf), pipe)) {
+        out.append(buf, n);
+    }
+#ifdef _WIN32
+    int rc = _pclose(pipe);
+#else
+    int rc = pclose(pipe);
+#endif
+    return rc == 0 ? out : "";
 }
 
 static void parse_c_header_protos(const std::string& src, const std::string& alias,
@@ -516,7 +544,14 @@ public:
                 if (in) {
                     std::ostringstream ss;
                     ss << in.rdbuf();
-                    parse_c_header_protos(ss.str(), imp.alias, c_fns_, c_consts_);
+                    std::string raw = ss.str();
+                    parse_c_defines(raw, imp.alias, c_consts_);
+                    std::string proto_src = raw;
+                    if (needs_c_preprocess(raw)) {
+                        std::string pp = preprocess_c_header(path);
+                        if (!pp.empty()) proto_src = std::move(pp);
+                    }
+                    parse_c_header_protos(proto_src, imp.alias, c_fns_, c_consts_);
                 }
             }
         }
