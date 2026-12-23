@@ -426,6 +426,11 @@ private:
                 if (v->is_const) {
                     diags_.error("E0308", s.span, "cannot assign to const variable '" + s.name + "'");
                 }
+                if (is_for_borrowed(s.name)) {
+                    diags_.error("E0303", s.span,
+                                 "cannot mutate '" + s.name +
+                                 "' while it is borrowed by an active 'for' loop");
+                }
                 if (s.index_expr) {
                     check_readable(*v, s.name, s.span);
                     if (is_list_type(v->type)) {
@@ -633,6 +638,25 @@ private:
                 }
                 s.list_type = lt;
                 std::string elem = lt.empty() ? "" : list_elem(lt);
+                std::string iter_var;
+                if (!lt.empty() && s.expr->kind == Expr::Kind::Var) {
+                    iter_var = s.expr->name;
+                    if (s.is_mut && is_for_borrowed(iter_var)) {
+                        diags_.error("E0303", s.expr->span,
+                                     "cannot mutably iterate over '" + iter_var +
+                                     "' while it is borrowed by an active 'for' loop");
+                        iter_var.clear();
+                    } else if (!s.is_mut && is_for_mut_borrowed(iter_var)) {
+                        diags_.error("E0303", s.expr->span,
+                                     "cannot iterate over '" + iter_var +
+                                     "' while it is mutably borrowed by an active 'for' loop");
+                        iter_var.clear();
+                    } else if (s.is_mut) {
+                        active_for_borrows_[iter_var].mut_count++;
+                    } else {
+                        active_for_borrows_[iter_var].read_count++;
+                    }
+                }
                 std::vector<Scope> before = scopes_;
                 push_scope();
                 if (!elem.empty()) {
@@ -641,6 +665,16 @@ private:
                 for (auto& child : s.body) check_stmt(*child);
                 pop_scope();
                 merge_scopes(before, scopes_);
+                if (!iter_var.empty()) {
+                    auto it = active_for_borrows_.find(iter_var);
+                    if (it != active_for_borrows_.end()) {
+                        if (s.is_mut) it->second.mut_count--;
+                        else it->second.read_count--;
+                        if (it->second.read_count <= 0 && it->second.mut_count <= 0) {
+                            active_for_borrows_.erase(it);
+                        }
+                    }
+                }
                 break;
             }
             case Stmt::Kind::Return: {
@@ -1166,13 +1200,14 @@ private:
                             }
                         }
                         if (arg.mode == PassMode::Mut || arg.mode == PassMode::Take) {
-                            if (exclusive_roots.count(root) || read_roots.count(root)) {
+                            if (exclusive_roots.count(root) || read_roots.count(root) ||
+                                is_for_borrowed(root)) {
                                 diags_.error("E0303", arg.span,
                                              "overlapping borrow of '" + root + "'");
                             }
                             exclusive_roots.insert(root);
                         } else {
-                            if (exclusive_roots.count(root)) {
+                            if (exclusive_roots.count(root) || is_for_mut_borrowed(root)) {
                                 diags_.error("E0303", arg.span,
                                              "overlapping borrow of '" + root + "'");
                             }
@@ -1194,14 +1229,28 @@ private:
     }
 
     void check_mut_receiver(Expr& e, PassMode self_mode) {
-        if (self_mode != PassMode::Mut) return;
         std::string recv_root = root_place(*e.lhs);
+        if (self_mode != PassMode::Mut) {
+            if (!recv_root.empty() && is_for_mut_borrowed(recv_root)) {
+                diags_.error("E0303", e.span,
+                             "cannot borrow '" + recv_root +
+                             "' while it is mutably borrowed by an active 'for' loop");
+            }
+            return;
+        }
         if (recv_root.empty()) {
             diags_.error("E0302", e.span,
                          "mut method '" + e.name + "' requires a mutable receiver place");
-        } else if (VarInfo* v = lookup(recv_root); v && v->is_const) {
-            diags_.error("E0308", e.span,
-                         "cannot call mut method '" + e.name + "' on const variable '" + recv_root + "'");
+        } else {
+            if (VarInfo* v = lookup(recv_root); v && v->is_const) {
+                diags_.error("E0308", e.span,
+                             "cannot call mut method '" + e.name + "' on const variable '" + recv_root + "'");
+            }
+            if (is_for_borrowed(recv_root)) {
+                diags_.error("E0303", e.span,
+                             "cannot call mut method '" + e.name + "' on '" + recv_root +
+                             "' while it is borrowed by an active 'for' loop");
+            }
         }
     }
 
@@ -1522,11 +1571,20 @@ private:
                     diags_.error("E0308", e.span,
                                  "cannot call mut method '" + e.name + "' on const variable '" + recv_root + "'");
                 }
+                if (is_for_borrowed(recv_root)) {
+                    diags_.error("E0303", e.span, "overlapping borrow of '" + recv_root + "'");
+                }
                 exclusive_roots.insert(recv_root);
             } else if (self_mode == PassMode::Take) {
+                if (is_for_borrowed(recv_root)) {
+                    diags_.error("E0303", e.span, "overlapping borrow of '" + recv_root + "'");
+                }
                 exclusive_roots.insert(recv_root);
                 if (!is_copy_type(recv_type)) to_move.push_back(recv_root);
             } else {
+                if (is_for_mut_borrowed(recv_root)) {
+                    diags_.error("E0303", e.span, "overlapping borrow of '" + recv_root + "'");
+                }
                 read_roots.insert(recv_root);
             }
         } else if (self_mode == PassMode::Mut) {
@@ -1555,12 +1613,13 @@ private:
                     }
                 }
                 if (arg.mode == PassMode::Mut || arg.mode == PassMode::Take) {
-                    if (exclusive_roots.count(root) || read_roots.count(root)) {
+                    if (exclusive_roots.count(root) || read_roots.count(root) ||
+                        is_for_borrowed(root)) {
                         diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
                     }
                     exclusive_roots.insert(root);
                 } else {
-                    if (exclusive_roots.count(root)) {
+                    if (exclusive_roots.count(root) || is_for_mut_borrowed(root)) {
                         diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
                     }
                     read_roots.insert(root);
@@ -1579,12 +1638,28 @@ private:
         return sig.return_type;
     }
 
+    struct ActiveForBorrow {
+        int read_count = 0;
+        int mut_count = 0;
+    };
+
+    bool is_for_borrowed(const std::string& name) const {
+        auto it = active_for_borrows_.find(name);
+        return it != active_for_borrows_.end() && (it->second.read_count > 0 || it->second.mut_count > 0);
+    }
+
+    bool is_for_mut_borrowed(const std::string& name) const {
+        auto it = active_for_borrows_.find(name);
+        return it != active_for_borrows_.end() && it->second.mut_count > 0;
+    }
+
     DiagList& diags_;
     std::unordered_map<std::string, const StructDecl*> structs_;
     std::unordered_map<std::string, const EnumDecl*> enums_;
     std::unordered_map<std::string, FnSig> fns_;
     std::unordered_map<std::string, FnSig> methods_;
     std::vector<Scope> scopes_;
+    std::unordered_map<std::string, ActiveForBorrow> active_for_borrows_;
     std::string current_ret_;
     int unsafe_depth_ = 0;
 };

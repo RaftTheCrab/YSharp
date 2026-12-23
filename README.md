@@ -2,7 +2,7 @@
 
 A general-purpose, compiled, low-level programming language with **C-style syntax, safety by default, no lifetime annotations, and AI-friendly tooling**.
 
-> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (51/51 tests passing: 21 pass, 30 fail).
+> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (57/57 tests passing: 22 pass, 35 fail).
 
 ## Why Y#?
 - **Familiar, simple syntax:** C-style code, braces required, no preprocessor, no macros, no implicit conversions.
@@ -33,7 +33,6 @@ Note: `ysc` does not yet implement `--help` (an unknown argument is treated as a
 - Emitted error codes: `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0304`, `E0307`–`E0308`, `E0401`–`E0402`, `E0501`.
 
 **Known open items / not yet implemented:**
-- Mutating a `List<T>` (`push`/`pop`/`clear`/`free`/`set`) inside a `for` loop over that list is not rejected yet.
 - No automatic scope cleanup for `Arena`/`List<T>` (`.free()` is manual) and no borrow-duration tracking between an `Arena` and lists allocated in it.
 - `%` on `float`/`float64` is rejected.
 - `E0502` and `import c` (C interop), user-defined generics, modules, and CLI `--help` are not implemented yet.

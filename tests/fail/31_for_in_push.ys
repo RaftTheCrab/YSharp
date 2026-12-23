@@ -1,0 +1,10 @@
+// expect_error: E0303
+int main() {
+    List<int> nums = List<int>.new();
+    nums.push(1);
+    for n in nums {
+        nums.push(n + 1);
+    }
+    nums.free();
+    return 0;
+}

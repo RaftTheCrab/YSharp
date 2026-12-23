@@ -1,0 +1,27 @@
+// expect_exit: 42
+int main() {
+    List<int> nums = List<int>.new();
+    nums.push(1);
+    nums.push(2);
+    nums.push(3);
+
+    int sum = 0;
+    for a in nums {
+        for b in nums {
+            sum += a * b;
+        }
+    }
+    // (1+2+3)*(1+2+3) = 36
+    if sum != 36 {
+        return 1;
+    }
+
+    // Borrow is released after the loop ends, so mutating now is allowed.
+    nums.push(6);
+    int total = 0;
+    for n in nums {
+        total += n;
+    }
+    nums.free();
+    return sum + (total - 6);
+}

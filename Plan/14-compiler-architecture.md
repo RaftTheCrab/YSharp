@@ -92,6 +92,6 @@ The planned layout in section 1 is the long-term target. Today, the working boot
 - `compiler/bootstrap/libysc/`: `ast.hpp`, `diag.{hpp,cpp}`, `lexer.{hpp,cpp}`, `parser.{hpp,cpp}`, `sema.{hpp,cpp}`, `codegen_c.{hpp,cpp}`.
 - `compiler/bootstrap/cli/main.cpp`: CLI accepting `ysc <input.ys> [-o <out.c>] [--json]` (`--help` is not implemented yet).
 - `runtime/include/ys_runtime.h`: C17 runtime (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `ys_string`, `ys_arena_t`, `ys_list_t`).
-- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (21 pass + 30 fail = 51 passing tests).
+- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (22 pass + 35 fail = 57 passing tests).
 - **Emitted error codes:** `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0304`, `E0307`–`E0308`, `E0401`–`E0402`, `E0501`.
-- **Not yet implemented:** separate `safety.cpp` / `ir.cpp` passes, module resolution, `import c` (`E0502`), user-defined generics, automatic scope cleanup (`.free()` is currently manual), `List<T>` mutation checks inside `for` loops, and `Arena`/list borrow-duration tracking.
+- **Not yet implemented:** separate `safety.cpp` / `ir.cpp` passes, module resolution, `import c` (`E0502`), user-defined generics, automatic scope cleanup (`.free()` is currently manual), and `Arena`/list borrow-duration tracking.

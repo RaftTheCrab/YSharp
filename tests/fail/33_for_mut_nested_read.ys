@@ -1,0 +1,12 @@
+// expect_error: E0303
+int main() {
+    List<int> nums = List<int>.new();
+    nums.push(1);
+    for mut x in nums {
+        for y in nums {
+            x += y;
+        }
+    }
+    nums.free();
+    return 0;
+}

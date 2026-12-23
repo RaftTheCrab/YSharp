@@ -1,6 +1,6 @@
 # Y# (YSharp): Project Plan
 
-A general-purpose, compiled, low-level language like C, C++ and Rust: C-style code, Rust-level memory safety as the goal, easier than Rust, readable by people and AI. Early bootstrap stage, 23 December 2026: `ysc` (C++20 → C17) is in `compiler/bootstrap/` with 51/51 tests passing (see `README.md` and `Plan/09-roadmap-and-versions.md`).
+A general-purpose, compiled, low-level language like C, C++ and Rust: C-style code, Rust-level memory safety as the goal, easier than Rust, readable by people and AI. Early bootstrap stage, 23 December 2026: `ysc` (C++20 → C17) is in `compiler/bootstrap/` with 57/57 tests passing (see `README.md` and `Plan/09-roadmap-and-versions.md`).
 
 | File | Contents |
 | --- | --- |
