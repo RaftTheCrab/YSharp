@@ -1,9 +1,11 @@
 #include "codegen_c.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace ysc {
 
@@ -38,10 +40,19 @@ static std::string ptr_inner(const std::string& t) {
     return t.substr(4, t.size() - 5);
 }
 
+static bool is_list_type(const std::string& t) {
+    return t.size() > 6 && t.compare(0, 5, "List<") == 0 && t.back() == '>';
+}
+
+static std::string list_elem(const std::string& t) {
+    return t.substr(5, t.size() - 6);
+}
+
 static std::string type_slug(const std::string& t) {
     if (is_res(t)) return "res_" + type_slug(res_ok(t)) + "_" + type_slug(res_err(t));
     if (!t.empty() && t.back() == '?') return "opt_" + type_slug(t.substr(0, t.size() - 1));
     if (is_ptr_type(t)) return "ptr_" + type_slug(ptr_inner(t));
+    if (is_list_type(t)) return "List_" + type_slug(list_elem(t));
     return t;
 }
 
@@ -49,6 +60,8 @@ static std::string map_type(const std::string& t) {
     if (is_res(t)) return "ys_" + type_slug(t);
     if (!t.empty() && t.back() == '?') return "ys_opt_" + type_slug(t.substr(0, t.size() - 1));
     if (is_ptr_type(t)) return map_type(ptr_inner(t)) + "*";
+    if (is_list_type(t)) return "ys_list_t";
+    if (t == "Arena") return "ys_arena_t";
     if (t == "int" || t == "int32") return "int32_t";
     if (t == "int8") return "int8_t";
     if (t == "int16") return "int16_t";
@@ -371,7 +384,7 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
             out << ")";
             break;
         case Expr::Kind::AssocCall: {
-            out << "ys_" << e.name << "_" << e.variant << "(";
+            out << "ys_" << type_slug(e.name) << "_" << e.variant << "(";
             for (size_t i = 0; i < e.args.size(); ++i) {
                 if (i > 0) out << ", ";
                 const CallArg& arg = e.args[i];
@@ -392,7 +405,7 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
         }
         case Expr::Kind::MethodCall: {
             PassMode self_mode = static_cast<PassMode>(e.int_val);
-            out << "ys_" << e.resolved_type << "_" << e.name << "(";
+            out << "ys_" << type_slug(e.resolved_type) << "_" << e.name << "(";
             if (self_mode == PassMode::Mut) {
                 if (e.lhs->kind == Expr::Kind::Var && ctx.mut_params.count(e.lhs->name)) {
                     out << e.lhs->name;
@@ -418,6 +431,9 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
                 } else {
                     emit_expr(out, *arg.value, ctx);
                 }
+            }
+            if (is_list_type(e.resolved_type) && e.name == "set") {
+                out << ", \"" << escape_line_path(e.span.file) << "\", " << e.span.line;
             }
             out << ")";
             break;
@@ -718,35 +734,88 @@ static void emit_fn_sig(std::ostringstream& out, const FnDecl& fn) {
     out << ")";
 }
 
+static void collect_type_ref(const std::string& t, std::unordered_set<std::string>& opts,
+                             std::unordered_set<std::string>& results,
+                             std::unordered_set<std::string>& lists) {
+    if (t.empty()) return;
+    if (is_res(t)) {
+        results.insert(t);
+        collect_type_ref(res_ok(t), opts, results, lists);
+        collect_type_ref(res_err(t), opts, results, lists);
+    } else if (t.back() == '?') {
+        std::string inner = t.substr(0, t.size() - 1);
+        opts.insert(inner);
+        collect_type_ref(inner, opts, results, lists);
+    } else if (is_list_type(t)) {
+        lists.insert(t);
+        collect_type_ref(list_elem(t), opts, results, lists);
+    }
+}
+
 static void collect_types_expr(const Expr& e, std::unordered_set<std::string>& opts,
-                               std::unordered_set<std::string>& results) {
+                               std::unordered_set<std::string>& results,
+                               std::unordered_set<std::string>& lists) {
     if (!e.wrap_opt_type.empty()) opts.insert(e.wrap_opt_type);
     if (!e.wrap_res_type.empty()) results.insert(e.wrap_res_type);
+    collect_type_ref(e.resolved_type, opts, results, lists);
+    collect_type_ref(e.wrap_opt_type, opts, results, lists);
+    collect_type_ref(e.wrap_res_type, opts, results, lists);
+    if (is_list_type(e.name)) {
+        lists.insert(e.name);
+        collect_type_ref(list_elem(e.name), opts, results, lists);
+    }
     if (e.kind == Expr::Kind::NoneLit && !e.name.empty()) opts.insert(e.name);
     if (e.kind == Expr::Kind::OptElse && !e.name.empty()) {
         if (is_res(e.name)) results.insert(e.name);
         else opts.insert(e.name);
+        collect_type_ref(e.name, opts, results, lists);
     }
     if (e.kind == Expr::Kind::Try && !e.name.empty()) results.insert(e.name);
-    if (e.lhs) collect_types_expr(*e.lhs, opts, results);
-    if (e.rhs) collect_types_expr(*e.rhs, opts, results);
-    for (const auto& a : e.args) if (a.value) collect_types_expr(*a.value, opts, results);
-    for (const auto& f : e.fields) if (f.value) collect_types_expr(*f.value, opts, results);
-    for (const auto& el : e.elems) if (el) collect_types_expr(*el, opts, results);
+    if (e.lhs) collect_types_expr(*e.lhs, opts, results, lists);
+    if (e.rhs) collect_types_expr(*e.rhs, opts, results, lists);
+    for (const auto& a : e.args) if (a.value) collect_types_expr(*a.value, opts, results, lists);
+    for (const auto& f : e.fields) if (f.value) collect_types_expr(*f.value, opts, results, lists);
+    for (const auto& el : e.elems) if (el) collect_types_expr(*el, opts, results, lists);
 }
 
 static void collect_types_stmt(const Stmt& s, std::unordered_set<std::string>& opts,
-                               std::unordered_set<std::string>& results) {
+                               std::unordered_set<std::string>& results,
+                               std::unordered_set<std::string>& lists) {
     if (is_res(s.type)) results.insert(s.type);
     else if (!s.type.empty() && s.type.back() == '?') opts.insert(s.type.substr(0, s.type.size() - 1));
+    collect_type_ref(s.type, opts, results, lists);
     if (!s.unwrap_type.empty()) opts.insert(s.unwrap_type);
-    if (s.expr) collect_types_expr(*s.expr, opts, results);
-    if (s.index_expr) collect_types_expr(*s.index_expr, opts, results);
-    if (s.end_expr) collect_types_expr(*s.end_expr, opts, results);
-    if (s.value) collect_types_expr(*s.value, opts, results);
-    for (const auto& c : s.body) collect_types_stmt(*c, opts, results);
-    for (const auto& c : s.else_body) collect_types_stmt(*c, opts, results);
-    for (const auto& a : s.arms) for (const auto& c : a.body) collect_types_stmt(*c, opts, results);
+    collect_type_ref(s.unwrap_type, opts, results, lists);
+    if (s.expr) collect_types_expr(*s.expr, opts, results, lists);
+    if (s.index_expr) collect_types_expr(*s.index_expr, opts, results, lists);
+    if (s.end_expr) collect_types_expr(*s.end_expr, opts, results, lists);
+    if (s.value) collect_types_expr(*s.value, opts, results, lists);
+    for (const auto& c : s.body) collect_types_stmt(*c, opts, results, lists);
+    for (const auto& c : s.else_body) collect_types_stmt(*c, opts, results, lists);
+    for (const auto& a : s.arms) for (const auto& c : a.body) collect_types_stmt(*c, opts, results, lists);
+}
+
+static void emit_list_wrappers(std::ostringstream& out, const std::string& elem) {
+    std::string list_type = "List<" + elem + ">";
+    std::string ct = map_type(elem);
+    std::string slug = type_slug(list_type);
+    std::string opt = "ys_opt_" + type_slug(elem);
+    out << "static inline ys_list_t ys_" << slug << "_new(void) { return ys_list_new(sizeof(" << ct << ")); }\n";
+    out << "static inline ys_list_t ys_" << slug << "_in(ys_arena_t* arena) { return ys_list_in(arena, sizeof(" << ct << ")); }\n";
+    out << "static inline void ys_" << slug << "_push(ys_list_t* self, " << ct << " item) { ys_list_push(self, &item); }\n";
+    out << "static inline " << opt << " ys_" << slug << "_pop(ys_list_t* self) {\n";
+    out << "    " << opt << " o = {0};\n";
+    out << "    o.has_value = ys_list_pop(self, &o.value);\n";
+    out << "    return o;\n}\n";
+    out << "static inline " << opt << " ys_" << slug << "_get(ys_list_t self, size_t idx) {\n";
+    out << "    " << opt << " o = {0};\n";
+    out << "    o.has_value = ys_list_get(&self, idx, &o.value);\n";
+    out << "    return o;\n}\n";
+    out << "static inline void ys_" << slug << "_set(ys_list_t* self, size_t idx, " << ct << " item, const char* file, int32_t line) { ys_list_set(self, idx, &item, file, line); }\n";
+    out << "static inline size_t ys_" << slug << "_len(ys_list_t self) { return ys_list_len(&self); }\n";
+    out << "static inline bool ys_" << slug << "_is_empty(ys_list_t self) { return ys_list_len(&self) == 0; }\n";
+    out << "static inline void ys_" << slug << "_clear(ys_list_t* self) { ys_list_clear(self); }\n";
+    out << "static inline void ys_" << slug << "_free(ys_list_t* self) { ys_list_free(self); }\n\n";
 }
 
 std::string emit_c17(const Program& prog) {
@@ -755,6 +824,7 @@ std::string emit_c17(const Program& prog) {
 
     std::unordered_set<std::string> opt_types;
     std::unordered_set<std::string> res_types;
+    std::unordered_set<std::string> list_types;
     for (const auto& imp : prog.impls) {
         for (const auto& m : imp.methods) {
             if (is_res(m.return_type)) {
@@ -762,12 +832,14 @@ std::string emit_c17(const Program& prog) {
             } else if (!m.return_type.empty() && m.return_type.back() == '?') {
                 opt_types.insert(m.return_type.substr(0, m.return_type.size() - 1));
             }
+            collect_type_ref(m.return_type, opt_types, res_types, list_types);
             for (const auto& p : m.params) {
                 if (!p.type.empty() && p.type.back() == '?') {
                     opt_types.insert(p.type.substr(0, p.type.size() - 1));
                 }
+                collect_type_ref(p.type, opt_types, res_types, list_types);
             }
-            for (const auto& s : m.body) collect_types_stmt(*s, opt_types, res_types);
+            for (const auto& s : m.body) collect_types_stmt(*s, opt_types, res_types, list_types);
         }
     }
     for (const auto& fn : prog.functions) {
@@ -776,12 +848,25 @@ std::string emit_c17(const Program& prog) {
         } else if (!fn.return_type.empty() && fn.return_type.back() == '?') {
             opt_types.insert(fn.return_type.substr(0, fn.return_type.size() - 1));
         }
+        collect_type_ref(fn.return_type, opt_types, res_types, list_types);
         for (const auto& p : fn.params) {
             if (!p.type.empty() && p.type.back() == '?') {
                 opt_types.insert(p.type.substr(0, p.type.size() - 1));
             }
+            collect_type_ref(p.type, opt_types, res_types, list_types);
         }
-        for (const auto& s : fn.body) collect_types_stmt(*s, opt_types, res_types);
+        for (const auto& s : fn.body) collect_types_stmt(*s, opt_types, res_types, list_types);
+    }
+    for (const auto& sd : prog.structs) {
+        for (const auto& f : sd.fields) collect_type_ref(f.type, opt_types, res_types, list_types);
+    }
+    for (const auto& ed : prog.enums) {
+        for (const auto& v : ed.variants) {
+            for (const auto& pt : v.payload_types) collect_type_ref(pt, opt_types, res_types, list_types);
+        }
+    }
+    for (const auto& g : prog.globals) {
+        collect_type_ref(g.type, opt_types, res_types, list_types);
     }
 
     // Ensure optional inner types inside results are also declared first.
@@ -790,6 +875,11 @@ std::string emit_c17(const Program& prog) {
         std::string err_t = res_err(rt);
         if (!ok_t.empty() && ok_t.back() == '?') opt_types.insert(ok_t.substr(0, ok_t.size() - 1));
         if (!err_t.empty() && err_t.back() == '?') opt_types.insert(err_t.substr(0, err_t.size() - 1));
+    }
+    // List<T> pop/get return T?, so declare the optional wrapper for each element type.
+    for (const auto& lt : list_types) {
+        std::string el = list_elem(lt);
+        if (el != "void") opt_types.insert(el);
     }
 
     for (const auto& sd : prog.structs) {
@@ -856,6 +946,10 @@ std::string emit_c17(const Program& prog) {
         out << "    } data;\n";
         out << "} " << name << ";\n\n";
     }
+
+    std::vector<std::string> list_vec(list_types.begin(), list_types.end());
+    std::sort(list_vec.begin(), list_vec.end());
+    for (const auto& lt : list_vec) emit_list_wrappers(out, list_elem(lt));
 
     for (const auto& g : prog.globals) {
         if (!g.is_const || !g.init) continue;

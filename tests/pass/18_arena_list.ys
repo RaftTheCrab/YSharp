@@ -1,0 +1,71 @@
+// expect_exit: 42
+struct Item {
+    int id;
+}
+
+int main() {
+    Arena scratch = Arena.new(1024);
+    List<int> nums = List<int>.in(mut scratch);
+    if !nums.is_empty() || nums.len() != 0 {
+        return 1;
+    }
+    nums.push(10);
+    nums.push(20);
+    nums.push(30);
+    if nums.len() != 3 {
+        return 2;
+    }
+    int first = nums.get(0) else -1;
+    int last = nums.pop() else -1;
+    int missing = nums.get(99) else -7;
+    if first != 10 || last != 30 || missing != -7 {
+        return 3;
+    }
+    nums.set(1, 21);
+    int second = nums.get(1) else -1;
+    if second != 21 || nums.len() != 2 {
+        return 4;
+    }
+    nums.clear();
+    if nums.len() != 0 || !nums.is_empty() {
+        return 5;
+    }
+
+    List<string> names = List<string>.new();
+    string a = "ok";
+    names.push(take a);
+    names.push("fine");
+    string picked = names.get(0) else "bad";
+    if !picked.equals("ok") || names.len() != 2 {
+        return 6;
+    }
+    string was = names.pop() else "bad";
+    if !was.equals("fine") || names.len() != 1 {
+        return 7;
+    }
+    names.clear();
+    if !names.is_empty() {
+        return 8;
+    }
+    names.free();
+
+    List<Item> items = List<Item>.new();
+    Item it = { id: 40 };
+    items.push(take it);
+    int got_id = 0;
+    if items.get(0) |got| {
+        got_id = got.id;
+    }
+    items.free();
+
+    scratch.reset();
+    List<int> again = List<int>.in(mut scratch);
+    again.push(2);
+    int tail = again.get(0) else 0;
+    int ok = tail + got_id;
+    scratch.free();
+    if ok == 42 {
+        return 42;
+    }
+    return 9;
+}

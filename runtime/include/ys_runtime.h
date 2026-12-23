@@ -127,3 +127,120 @@ static inline void ys_print_f64(double v) { printf("%g", v); }
 static inline void ys_println_f64(double v) { printf("%g\n", v); }
 static inline void ys_print_bool(bool v) { fputs(v ? "true" : "false", stdout); }
 static inline void ys_println_bool(bool v) { fputs(v ? "true\n" : "false\n", stdout); }
+
+// Allocation helpers: trap on failure instead of returning NULL.
+static inline void* ys_alloc(size_t size) {
+    void* p = malloc(size ? size : 1);
+    if (!p) ys_panic("out of memory", NULL, 0);
+    return p;
+}
+
+// Arena: bump allocator. Everything allocated from it is released by reset() or free().
+typedef struct ys_arena {
+    uint8_t* data;
+    size_t cap;
+    size_t used;
+} ys_arena_t;
+
+static inline ys_arena_t ys_arena_new(size_t cap) {
+    if (cap == 0) cap = 1;
+    ys_arena_t a;
+    a.data = (uint8_t*)ys_alloc(cap);
+    a.cap = cap;
+    a.used = 0;
+    return a;
+}
+
+static inline void* ys_arena_alloc(ys_arena_t* a, size_t size, size_t align) {
+    if (align == 0) align = 1;
+    size_t off = (a->used + (align - 1)) & ~(align - 1);
+    if (off > a->cap || size > a->cap - off) ys_panic("arena out of memory", NULL, 0);
+    a->used = off + size;
+    return a->data + off;
+}
+
+static inline void ys_arena_reset(ys_arena_t* a) { a->used = 0; }
+
+static inline void ys_arena_free(ys_arena_t* a) {
+    free(a->data);
+    a->data = NULL;
+    a->cap = 0;
+    a->used = 0;
+}
+
+static inline ys_arena_t ys_Arena_new(size_t cap) { return ys_arena_new(cap); }
+static inline void ys_Arena_reset(ys_arena_t* a) { ys_arena_reset(a); }
+static inline void ys_Arena_free(ys_arena_t* a) { ys_arena_free(a); }
+
+// List<T>: contiguous growable array. Backed either by an Arena (arena != NULL)
+// or by the heap (arena == NULL, released by ys_list_free).
+typedef struct ys_list {
+    uint8_t* data;
+    size_t len;
+    size_t cap;
+    size_t elem_size;
+    ys_arena_t* arena;
+} ys_list_t;
+
+static inline ys_list_t ys_list_new(size_t elem_size) {
+    ys_list_t l = { NULL, 0, 0, elem_size, NULL };
+    return l;
+}
+
+static inline ys_list_t ys_list_in(ys_arena_t* arena, size_t elem_size) {
+    ys_list_t l = { NULL, 0, 0, elem_size, arena };
+    return l;
+}
+
+static inline void ys_list_reserve(ys_list_t* l, size_t min_cap) {
+    if (min_cap <= l->cap) return;
+    size_t new_cap = l->cap == 0 ? 8 : l->cap * 2;
+    while (new_cap < min_cap) new_cap *= 2;
+    size_t bytes = new_cap * l->elem_size;
+    uint8_t* nd;
+    if (l->arena) {
+        nd = (uint8_t*)ys_arena_alloc(l->arena, bytes, 8);
+        if (l->len > 0) memcpy(nd, l->data, l->len * l->elem_size);
+    } else {
+        nd = (uint8_t*)realloc(l->data, bytes);
+        if (!nd) ys_panic("out of memory", NULL, 0);
+    }
+    l->data = nd;
+    l->cap = new_cap;
+}
+
+static inline void ys_list_push(ys_list_t* l, const void* item) {
+    ys_list_reserve(l, l->len + 1);
+    memcpy(l->data + l->len * l->elem_size, item, l->elem_size);
+    l->len++;
+}
+
+static inline bool ys_list_pop(ys_list_t* l, void* out) {
+    if (l->len == 0) return false;
+    l->len--;
+    memcpy(out, l->data + l->len * l->elem_size, l->elem_size);
+    return true;
+}
+
+static inline bool ys_list_get(const ys_list_t* l, size_t idx, void* out) {
+    if (idx >= l->len) return false;
+    memcpy(out, l->data + idx * l->elem_size, l->elem_size);
+    return true;
+}
+
+static inline void ys_list_set(ys_list_t* l, size_t idx, const void* item,
+                               const char* file, int32_t line) {
+    if (idx >= l->len) ys_panic("index out of bounds", file, line);
+    memcpy(l->data + idx * l->elem_size, item, l->elem_size);
+}
+
+static inline size_t ys_list_len(const ys_list_t* l) { return l->len; }
+
+static inline void ys_list_clear(ys_list_t* l) { l->len = 0; }
+
+static inline void ys_list_free(ys_list_t* l) {
+    if (!l->arena) free(l->data);
+    l->data = NULL;
+    l->len = 0;
+    l->cap = 0;
+}

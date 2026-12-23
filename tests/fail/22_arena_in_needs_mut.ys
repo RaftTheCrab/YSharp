@@ -1,0 +1,6 @@
+// expect_error: E0302
+int main() {
+    Arena a = Arena.new(64);
+    List<int> xs = List<int>.in(a);
+    return 0;
+}

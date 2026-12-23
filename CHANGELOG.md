@@ -28,8 +28,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Raw pointers and escape hatch: `ptr<T>` types (copy type), `&expr` address-of, `*p` deref read/write, unchecked pointer indexing, and `ptr<T>(addr)` / integer-pointer casts; all pointer operations require an enclosing `unsafe { ... }` block (`S12`, `E0501`).
   - Associated functions in `impl` blocks (`Type.name(...)`) for structs and enums; calling an instance method as `Type.method(...)` is rejected (`E0203`).
   - String methods (`len()` → `usize`, `is_empty()` → `bool`, `equals(string)` → `bool`) with runtime helpers `ys_string_len`, `ys_string_is_empty`, `ys_string_equals`.
-- C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` arithmetic helpers, `ys_string`, `ys_str_eq`, string helper methods, print helpers).
-- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (36 passing tests: 17 `tests/pass/`, 19 `tests/fail/`).
+  - Runtime foundations: `Arena` (`Arena.new(usize)`, `mut` methods `reset()` and `free()`) and generic `List<T>` (`List<T>.new()`, `List<T>.in(mut Arena)`, `push`, `pop() -> T?`, `get(usize) -> T?`, `set`, `len() -> usize`, `is_empty() -> bool`, `clear`, `free`), with move/copy rules and typed per-instantiation C wrappers (`E0302` for missing `mut`/`take`, `E0308` for mutating a `const` list, `E0203` for unknown methods).
+- C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` arithmetic helpers, `ys_string`, `ys_str_eq`, string helper methods, print helpers, `ys_arena_t`/`ys_list_t` allocators and operations).
+- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (41 passing tests: 18 `tests/pass/`, 23 `tests/fail/`).
 
 ### Fixed
 - Synced plan documents: resolved license/versioning status in `Plan/11-risks-and-first-steps.md`, added `access`/`fail`/`test` to keywords in `Plan/13-v1-language-spec.md`, and aligned allocation wording in `Plan/01-goal-and-principles.md`.

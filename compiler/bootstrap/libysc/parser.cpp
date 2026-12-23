@@ -74,10 +74,11 @@ void Parser::sync_stmt() {
 size_t Parser::skip_type_tokens(size_t look) const {
     size_t pos = pos_ + look;
     if (pos >= tokens_.size()) return look;
-    bool is_ptr = tokens_[pos].kind == TokenKind::KwPtr &&
-                  pos + 1 < tokens_.size() && tokens_[pos + 1].kind == TokenKind::Lt;
+    bool is_generic = (tokens_[pos].kind == TokenKind::KwPtr ||
+                       (tokens_[pos].kind == TokenKind::Ident && tokens_[pos].text == "List")) &&
+                      pos + 1 < tokens_.size() && tokens_[pos + 1].kind == TokenKind::Lt;
     ++pos;
-    if (is_ptr) {
+    if (is_generic) {
         int depth = 0;
         while (pos < tokens_.size()) {
             TokenKind k = tokens_[pos].kind;
@@ -99,6 +100,14 @@ std::string Parser::parse_base_type() {
     if (match(TokenKind::KwPtr)) {
         expect(TokenKind::Lt, "'<'");
         std::string ty = "ptr<" + parse_base_type() + ">";
+        expect(TokenKind::Gt, "'>'");
+        return ty;
+    }
+    if (peek().kind == TokenKind::Ident && peek().text == "List" &&
+        peek(1).kind == TokenKind::Lt) {
+        advance();
+        expect(TokenKind::Lt, "'<'");
+        std::string ty = "List<" + parse_base_type() + ">";
         expect(TokenKind::Gt, "'>'");
         return ty;
     }
@@ -417,7 +426,14 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         TokenKind k = peek(after).kind;
         is_ptr_decl = (k == TokenKind::Question || k == TokenKind::Ident || k == TokenKind::LBracket);
     }
+    bool is_list_decl = false;
+    if (peek().kind == TokenKind::Ident && peek().text == "List" && peek(1).kind == TokenKind::Lt) {
+        size_t after = skip_type_tokens(0);
+        TokenKind k = peek(after).kind;
+        is_list_decl = (k == TokenKind::Question || k == TokenKind::Ident);
+    }
     if (peek().kind == TokenKind::KwConst || is_opt_decl || is_array_decl || is_ptr_decl ||
+        is_list_decl ||
         (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Ident)) {
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Kind::VarDecl;
@@ -581,7 +597,9 @@ std::unique_ptr<Expr> Parser::parse_postfix() {
             continue;
         }
         if (match(TokenKind::Dot)) {
-            const Token& field = expect(TokenKind::Ident, "field or variant name");
+            // `in` is a keyword, but it is also the name of `List<T>.in(mut arena)`.
+            const Token& field = (peek().kind == TokenKind::KwIn) ? advance()
+                                  : expect(TokenKind::Ident, "field or variant name");
             if (match(TokenKind::LParen)) {
                 auto init = std::make_unique<Expr>();
                 init->span = field.span;
@@ -734,6 +752,16 @@ std::unique_ptr<Expr> Parser::parse_primary() {
     }
     if (t.kind == TokenKind::Ident) {
         advance();
+        if (t.text == "List" && peek().kind == TokenKind::Lt) {
+            advance(); // '<'
+            std::string inner = parse_base_type();
+            expect(TokenKind::Gt, "'>'");
+            auto e = std::make_unique<Expr>();
+            e->kind = Expr::Kind::Var;
+            e->span = t.span;
+            e->name = "List<" + inner + ">";
+            return e;
+        }
         if (match(TokenKind::LParen)) {
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Kind::Call;

@@ -1,0 +1,7 @@
+// expect_error: E0302
+int main() {
+    List<string> names = List<string>.new();
+    string s = "hi";
+    names.push(s);
+    return 0;
+}

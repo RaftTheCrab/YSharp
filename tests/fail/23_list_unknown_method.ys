@@ -1,0 +1,6 @@
+// expect_error: E0203
+int main() {
+    List<int> xs = List<int>.new();
+    xs.push_back(1);
+    return 0;
+}

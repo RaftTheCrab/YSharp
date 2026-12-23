@@ -57,6 +57,14 @@ static std::string ptr_inner(const std::string& type) {
     return is_ptr_type(type) ? type.substr(4, type.size() - 5) : type;
 }
 
+static bool is_list_type(const std::string& type) {
+    return type.size() > 6 && type.compare(0, 5, "List<") == 0 && type.back() == '>';
+}
+
+static std::string list_elem(const std::string& type) {
+    return is_list_type(type) ? type.substr(5, type.size() - 6) : type;
+}
+
 static bool is_signed_int(const std::string& t) {
     return t == "int" || t == "int8" || t == "int16" || t == "int32" || t == "int64";
 }
@@ -80,6 +88,8 @@ static bool is_numeric_type(const std::string& t) {
 static std::string canon_type(const std::string& t) {
     if (is_result(t)) return canon_type(result_ok(t)) + "!" + canon_type(result_err(t));
     if (is_opt(t)) return canon_type(opt_inner(t)) + "?";
+    if (is_ptr_type(t)) return "ptr<" + canon_type(ptr_inner(t)) + ">";
+    if (is_list_type(t)) return "List<" + canon_type(list_elem(t)) + ">";
     if (t == "int32") return "int";
     if (t == "float32") return "float";
     if (t == "str") return "string";
@@ -203,8 +213,12 @@ private:
         if (is_result(type)) return is_known_type(result_ok(type)) && is_known_type(result_err(type));
         if (is_opt(type)) return is_known_type(opt_inner(type));
         if (is_ptr_type(type)) return is_known_type(ptr_inner(type));
+        if (is_list_type(type)) {
+            std::string elem = list_elem(type);
+            return elem != "void" && is_known_type(elem);
+        }
         return is_numeric_type(type) || type == "bool" || type == "void" ||
-               type == "string" || type == "str" ||
+               type == "string" || type == "str" || type == "Arena" ||
                structs_.count(type) > 0 || enums_.count(type) > 0;
     }
 
@@ -814,6 +828,9 @@ private:
                 return f->type;
             }
             case Expr::Kind::EnumInit: {
+                if (e.name == "Arena" || is_list_type(e.name)) {
+                    return check_builtin_assoc(e);
+                }
                 auto it = enums_.find(e.name);
                 if (it == enums_.end()) {
                     // Rewrite `var.method(args)` into MethodCall.
@@ -1126,6 +1143,191 @@ private:
         return "";
     }
 
+    void check_mut_receiver(Expr& e, PassMode self_mode) {
+        if (self_mode != PassMode::Mut) return;
+        std::string recv_root = root_place(*e.lhs);
+        if (recv_root.empty()) {
+            diags_.error("E0302", e.span,
+                         "mut method '" + e.name + "' requires a mutable receiver place");
+        } else if (VarInfo* v = lookup(recv_root); v && v->is_const) {
+            diags_.error("E0308", e.span,
+                         "cannot call mut method '" + e.name + "' on const variable '" + recv_root + "'");
+        }
+    }
+
+    std::string check_builtin_assoc(Expr& e) {
+        if (e.name == "Arena") {
+            if (e.variant == "new") {
+                if (e.args.size() != 1) {
+                    diags_.error("E0203", e.span, "Arena.new() takes exactly 1 argument");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                    return "Arena";
+                }
+                const CallArg& arg = e.args[0];
+                if (arg.mode != PassMode::Borrow) {
+                    diags_.error("E0302", arg.span,
+                                 std::string("expected 'borrow' at call site, got '") +
+                                 mode_name(arg.mode) + "'");
+                }
+                std::string at = check_expr(*arg.value, "usize");
+                check_assignable(*arg.value, at, "usize", arg.value->span,
+                                 "Arena.new() capacity");
+                e.kind = Expr::Kind::AssocCall;
+                e.resolved_type = "Arena";
+                return "Arena";
+            }
+            diags_.error("E0203", e.span,
+                         "type 'Arena' has no associated function '" + e.variant + "'");
+            for (auto& a : e.args) check_expr(*a.value, "");
+            return "";
+        }
+        if (e.variant == "new") {
+            if (!e.args.empty()) {
+                diags_.error("E0203", e.span, e.name + ".new() takes no arguments");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            }
+            e.kind = Expr::Kind::AssocCall;
+            e.resolved_type = e.name;
+            return e.name;
+        }
+        if (e.variant == "in") {
+            if (e.args.size() != 1) {
+                diags_.error("E0203", e.span, e.name + ".in() takes exactly 1 argument");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            } else {
+                const CallArg& arg = e.args[0];
+                if (arg.mode != PassMode::Mut) {
+                    diags_.error("E0302", arg.span,
+                                 std::string("expected 'mut' at call site, got '") +
+                                 mode_name(arg.mode) + "'");
+                }
+                std::string at = check_expr(*arg.value, "Arena");
+                if (!at.empty() && canon_type(at) != "Arena") {
+                    diags_.error("E0201", arg.value->span,
+                                 e.name + ".in() expects 'Arena', got '" + at + "'");
+                }
+                std::string root = root_place(*arg.value);
+                if (!root.empty()) {
+                    if (VarInfo* v = lookup(root); v && v->is_const) {
+                        diags_.error("E0308", arg.span,
+                                     "cannot borrow const variable '" + root + "' as mut");
+                    }
+                }
+            }
+            e.kind = Expr::Kind::AssocCall;
+            e.resolved_type = e.name;
+            return e.name;
+        }
+        diags_.error("E0203", e.span,
+                     "type '" + e.name + "' has no associated function '" + e.variant + "'");
+        for (auto& a : e.args) check_expr(*a.value, "");
+        return "";
+    }
+
+    void check_list_item_arg(Expr& e, size_t idx, const std::string& elem) {
+        const CallArg& arg = e.args[idx];
+        std::string root = root_place(*arg.value);
+        if (is_copy_type(elem)) {
+            if (arg.mode != PassMode::Borrow) {
+                diags_.error("E0302", arg.span,
+                             std::string("expected 'borrow' at call site, got '") +
+                             mode_name(arg.mode) + "'");
+            }
+        } else if (!root.empty() && arg.mode != PassMode::Take) {
+            diags_.error("E0302", arg.span,
+                         std::string("expected 'take' at call site, got '") +
+                         mode_name(arg.mode) + "'");
+        }
+        std::string at = check_expr(*arg.value, elem);
+        check_assignable(*arg.value, at, elem, arg.value->span, "argument type mismatch");
+        if (!is_copy_type(elem) && !root.empty() && arg.mode == PassMode::Take) {
+            if (VarInfo* v = lookup(root)) v->state = InitState::Moved;
+        }
+    }
+
+    std::string check_list_method(Expr& e, const std::string& recv_type) {
+        std::string elem = list_elem(recv_type);
+        PassMode self_mode;
+        std::string ret;
+        if (e.name == "push" || e.name == "pop" || e.name == "set" ||
+            e.name == "clear" || e.name == "free") {
+            self_mode = PassMode::Mut;
+        } else if (e.name == "get" || e.name == "len" || e.name == "is_empty") {
+            self_mode = PassMode::Borrow;
+        } else {
+            diags_.error("E0203", e.span, "type '" + recv_type + "' has no method '" + e.name + "'");
+            return "";
+        }
+        check_mut_receiver(e, self_mode);
+        if (e.name == "push") {
+            if (e.args.size() != 1) {
+                diags_.error("E0203", e.span, recv_type + ".push() takes exactly 1 argument");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            } else {
+                check_list_item_arg(e, 0, elem);
+            }
+            ret = "void";
+        } else if (e.name == "pop") {
+            if (!e.args.empty()) {
+                diags_.error("E0203", e.span, recv_type + ".pop() takes no arguments");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            }
+            ret = elem + "?";
+        } else if (e.name == "get") {
+            if (e.args.size() != 1) {
+                diags_.error("E0203", e.span, recv_type + ".get() takes exactly 1 argument");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            } else {
+                const CallArg& arg = e.args[0];
+                if (arg.mode != PassMode::Borrow) {
+                    diags_.error("E0302", arg.span,
+                                 std::string("expected 'borrow' at call site, got '") +
+                                 mode_name(arg.mode) + "'");
+                }
+                std::string at = check_expr(*arg.value, "usize");
+                check_assignable(*arg.value, at, "usize", arg.value->span, "argument type mismatch");
+            }
+            ret = elem + "?";
+        } else if (e.name == "set") {
+            if (e.args.size() != 2) {
+                diags_.error("E0203", e.span, recv_type + ".set() takes exactly 2 arguments");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            } else {
+                const CallArg& idx = e.args[0];
+                if (idx.mode != PassMode::Borrow) {
+                    diags_.error("E0302", idx.span,
+                                 std::string("expected 'borrow' at call site, got '") +
+                                 mode_name(idx.mode) + "'");
+                }
+                std::string at = check_expr(*idx.value, "usize");
+                check_assignable(*idx.value, at, "usize", idx.value->span, "argument type mismatch");
+                check_list_item_arg(e, 1, elem);
+            }
+            ret = "void";
+        } else if (e.name == "len") {
+            if (!e.args.empty()) {
+                diags_.error("E0203", e.span, recv_type + ".len() takes no arguments");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            }
+            ret = "usize";
+        } else if (e.name == "is_empty") {
+            if (!e.args.empty()) {
+                diags_.error("E0203", e.span, recv_type + ".is_empty() takes no arguments");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            }
+            ret = "bool";
+        } else {
+            if (!e.args.empty()) {
+                diags_.error("E0203", e.span, recv_type + "." + e.name + "() takes no arguments");
+                for (auto& a : e.args) check_expr(*a.value, "");
+            }
+            ret = "void";
+        }
+        e.resolved_type = recv_type;
+        e.int_val = static_cast<int64_t>(self_mode);
+        return ret;
+    }
+
     std::string check_assoc_call(Expr& e) {
         auto it = methods_.find(e.name + "::" + e.variant);
         if (it == methods_.end()) {
@@ -1224,6 +1426,21 @@ private:
             diags_.error("E0203", e.span, "type 'string' has no method '" + e.name + "'");
             return "";
         }
+        if (recv_type == "Arena") {
+            if (e.name == "reset" || e.name == "free") {
+                check_mut_receiver(e, PassMode::Mut);
+                if (!e.args.empty()) {
+                    diags_.error("E0203", e.span, "Arena." + e.name + "() takes no arguments");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                }
+                e.resolved_type = "Arena";
+                e.int_val = static_cast<int64_t>(PassMode::Mut);
+                return "void";
+            }
+            diags_.error("E0203", e.span, "type 'Arena' has no method '" + e.name + "'");
+            return "";
+        }
+        if (is_list_type(recv_type)) return check_list_method(e, recv_type);
         std::string key = recv_type + "::" + e.name;
         auto it = methods_.find(key);
         if (it == methods_.end()) {
