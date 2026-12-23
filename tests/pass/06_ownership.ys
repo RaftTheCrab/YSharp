@@ -1,0 +1,18 @@
+// expect_exit: 110
+struct Player {
+    int hp;
+}
+
+void heal(mut Player p, int amount) {
+    p.hp += amount;
+}
+
+int finish(take Player p) {
+    return p.hp;
+}
+
+int main() {
+    Player hero = { hp: 80 };
+    heal(mut hero, 30);
+    return finish(take hero);
+}

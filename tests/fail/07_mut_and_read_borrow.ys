@@ -1,0 +1,14 @@
+// expect_error: E0303
+struct Player {
+    int hp;
+}
+
+void update(mut Player a, Player b) {
+    a.hp = b.hp;
+}
+
+int main() {
+    Player hero = { hp: 80 };
+    update(mut hero, hero);
+    return hero.hp;
+}

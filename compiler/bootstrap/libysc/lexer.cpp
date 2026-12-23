@@ -6,6 +6,10 @@ namespace ysc {
 
 static TokenKind lookup_keyword(std::string_view text) {
     if (text == "const")    return TokenKind::KwConst;
+    if (text == "copy")     return TokenKind::KwCopy;
+    if (text == "struct")   return TokenKind::KwStruct;
+    if (text == "mut")      return TokenKind::KwMut;
+    if (text == "take")     return TokenKind::KwTake;
     if (text == "return")   return TokenKind::KwReturn;
     if (text == "if")       return TokenKind::KwIf;
     if (text == "else")     return TokenKind::KwElse;
@@ -139,7 +143,9 @@ std::vector<Token> Lexer::tokenize() {
             case '{': tokens.push_back({TokenKind::LBrace, ch, span}); break;
             case '}': tokens.push_back({TokenKind::RBrace, ch, span}); break;
             case ',': tokens.push_back({TokenKind::Comma, ch, span}); break;
+            case ':': tokens.push_back({TokenKind::Colon, ch, span}); break;
             case ';': tokens.push_back({TokenKind::Semicolon, ch, span}); break;
+            case '.': tokens.push_back({TokenKind::Dot, ch, span}); break;
             case '=': tokens.push_back({TokenKind::Assign, ch, span}); break;
             case '+': tokens.push_back({TokenKind::Plus, ch, span}); break;
             case '-': tokens.push_back({TokenKind::Minus, ch, span}); break;

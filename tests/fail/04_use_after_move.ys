@@ -1,0 +1,14 @@
+// expect_error: E0301
+struct Player {
+    int hp;
+}
+
+int finish(take Player p) {
+    return p.hp;
+}
+
+int main() {
+    Player hero = { hp: 80 };
+    int hp = finish(take hero);
+    return hp + hero.hp;
+}

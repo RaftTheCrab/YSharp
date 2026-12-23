@@ -1,0 +1,16 @@
+// expect_error: E0303
+struct Player {
+    int hp;
+}
+
+void swap_hp(mut Player a, mut Player b) {
+    int tmp = a.hp;
+    a.hp = b.hp;
+    b.hp = tmp;
+}
+
+int main() {
+    Player hero = { hp: 80 };
+    swap_hp(mut hero, mut hero);
+    return hero.hp;
+}

@@ -1,0 +1,15 @@
+// expect_exit: 13
+copy struct Point {
+    int x;
+    int y;
+}
+
+int manhattan(Point p) {
+    return p.x + p.y;
+}
+
+int main() {
+    Point p = { x: 3, y: 4 };
+    p.x += 6;
+    return manhattan(p);
+}

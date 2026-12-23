@@ -72,14 +72,37 @@ void Parser::sync_stmt() {
 Program Parser::parse_program() {
     Program prog;
     while (peek().kind != TokenKind::Eof) {
-        if (peek().kind == TokenKind::Ident) {
+        if (match(TokenKind::KwCopy)) {
+            prog.structs.push_back(parse_struct(true));
+        } else if (peek().kind == TokenKind::KwStruct) {
+            prog.structs.push_back(parse_struct(false));
+        } else if (peek().kind == TokenKind::Ident) {
             prog.functions.push_back(parse_fn());
         } else {
-            diags_.error("E0104", peek().span, "expected function declaration");
+            diags_.error("E0104", peek().span, "expected top-level declaration");
             advance();
         }
     }
     return prog;
+}
+
+StructDecl Parser::parse_struct(bool is_copy) {
+    StructDecl sd;
+    sd.is_copy = is_copy;
+    expect(TokenKind::KwStruct, "'struct'");
+    const Token& name = expect(TokenKind::Ident, "struct name");
+    sd.name = std::string(name.text);
+    sd.span = name.span;
+
+    expect(TokenKind::LBrace, "'{'");
+    while (peek().kind != TokenKind::RBrace && peek().kind != TokenKind::Eof) {
+        const Token& ftype = expect(TokenKind::Ident, "field type");
+        const Token& fname = expect(TokenKind::Ident, "field name");
+        expect(TokenKind::Semicolon, "';'");
+        sd.fields.push_back({std::string(ftype.text), std::string(fname.text), fname.span});
+    }
+    expect(TokenKind::RBrace, "'}'");
+    return sd;
 }
 
 FnDecl Parser::parse_fn() {
@@ -93,9 +116,12 @@ FnDecl Parser::parse_fn() {
     expect(TokenKind::LParen, "'('");
     if (peek().kind != TokenKind::RParen) {
         while (true) {
+            PassMode mode = PassMode::Borrow;
+            if (match(TokenKind::KwMut)) mode = PassMode::Mut;
+            else if (match(TokenKind::KwTake)) mode = PassMode::Take;
             const Token& ptype = expect(TokenKind::Ident, "parameter type");
             const Token& pname = expect(TokenKind::Ident, "parameter name");
-            fn.params.push_back({std::string(ptype.text), std::string(pname.text), pname.span});
+            fn.params.push_back({mode, std::string(ptype.text), std::string(pname.text), pname.span});
             if (!match(TokenKind::Comma)) break;
         }
     }
@@ -199,6 +225,26 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         return s;
     }
 
+    // Field assignment: <ident>.<field> (=|+=|-=|*=|/=) <expr>;
+    if (peek().kind == TokenKind::Ident &&
+        peek(1).kind == TokenKind::Dot &&
+        peek(2).kind == TokenKind::Ident &&
+        is_assign_op(peek(3).kind)) {
+        auto s = std::make_unique<Stmt>();
+        s->kind = Stmt::Kind::Assign;
+        const Token& name = advance();
+        advance(); // '.'
+        const Token& field = advance();
+        const Token& op = advance();
+        s->span = name.span;
+        s->name = std::string(name.text);
+        s->field = std::string(field.text);
+        s->op = std::string(op.text);
+        s->expr = parse_expr();
+        expect(TokenKind::Semicolon, "';'");
+        return s;
+    }
+
     // Assignment: <ident> (=|+=|-=|*=|/=) <expr>;
     if (peek().kind == TokenKind::Ident && is_assign_op(peek(1).kind)) {
         auto s = std::make_unique<Stmt>();
@@ -227,7 +273,7 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
 }
 
 std::unique_ptr<Expr> Parser::parse_expr(int min_prec) {
-    auto lhs = parse_primary();
+    auto lhs = parse_postfix();
     if (!lhs) return nullptr;
 
     while (true) {
@@ -247,6 +293,22 @@ std::unique_ptr<Expr> Parser::parse_expr(int min_prec) {
         lhs = std::move(bin);
     }
     return lhs;
+}
+
+std::unique_ptr<Expr> Parser::parse_postfix() {
+    auto e = parse_primary();
+    if (!e) return nullptr;
+
+    while (match(TokenKind::Dot)) {
+        const Token& field = expect(TokenKind::Ident, "field name");
+        auto access = std::make_unique<Expr>();
+        access->kind = Expr::Kind::FieldAccess;
+        access->span = field.span;
+        access->name = std::string(field.text);
+        access->lhs = std::move(e);
+        e = std::move(access);
+    }
+    return e;
 }
 
 std::unique_ptr<Expr> Parser::parse_primary() {
@@ -286,8 +348,12 @@ std::unique_ptr<Expr> Parser::parse_primary() {
             e->name = std::string(t.text);
             if (peek().kind != TokenKind::RParen) {
                 while (true) {
+                    PassMode mode = PassMode::Borrow;
+                    SourceSpan arg_span = peek().span;
+                    if (match(TokenKind::KwMut)) mode = PassMode::Mut;
+                    else if (match(TokenKind::KwTake)) mode = PassMode::Take;
                     auto arg = parse_expr();
-                    if (arg) e->args.push_back(std::move(arg));
+                    if (arg) e->args.push_back({mode, arg_span, std::move(arg)});
                     if (!match(TokenKind::Comma)) break;
                 }
             }
@@ -300,9 +366,27 @@ std::unique_ptr<Expr> Parser::parse_primary() {
         e->name = std::string(t.text);
         return e;
     }
+    if (t.kind == TokenKind::LBrace) {
+        advance();
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::StructLit;
+        e->span = t.span;
+        if (peek().kind != TokenKind::RBrace) {
+            while (true) {
+                const Token& fname = expect(TokenKind::Ident, "field name");
+                expect(TokenKind::Colon, "':'");
+                auto fval = parse_expr();
+                e->fields.push_back({std::string(fname.text), fname.span, std::move(fval)});
+                if (!match(TokenKind::Comma)) break;
+                if (peek().kind == TokenKind::RBrace) break; // allow trailing comma
+            }
+        }
+        expect(TokenKind::RBrace, "'}'");
+        return e;
+    }
     if (t.kind == TokenKind::Minus || t.kind == TokenKind::Bang) {
         advance();
-        auto operand = parse_primary();
+        auto operand = parse_postfix();
         if (!operand) return nullptr;
         auto e = std::make_unique<Expr>();
         e->kind = Expr::Kind::Unary;

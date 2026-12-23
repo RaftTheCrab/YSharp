@@ -1,0 +1,14 @@
+// expect_error: E0302
+struct Player {
+    int hp;
+}
+
+void heal(mut Player p, int amount) {
+    p.hp += amount;
+}
+
+int main() {
+    Player hero = { hp: 80 };
+    heal(hero, 10);
+    return hero.hp;
+}

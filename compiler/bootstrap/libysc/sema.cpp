@@ -2,41 +2,106 @@
 
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace ysc {
 
 namespace {
 
+enum class InitState { Uninit, Init, Moved };
+
 struct VarInfo {
     std::string type;
     bool is_const = false;
-    bool initialized = false;
+    InitState state = InitState::Uninit;
 };
 
 struct FnSig {
     std::string return_type;
+    std::vector<PassMode> param_modes;
     std::vector<std::string> param_types;
 };
+
+using Scope = std::unordered_map<std::string, VarInfo>;
+
+// Root variable name of a place expression (e.g. `p.x` -> `p`).
+static std::string root_place(const Expr& e) {
+    if (e.kind == Expr::Kind::Var) return e.name;
+    if (e.kind == Expr::Kind::FieldAccess && e.lhs) return root_place(*e.lhs);
+    return "";
+}
+
+static const char* mode_name(PassMode m) {
+    switch (m) {
+        case PassMode::Borrow: return "borrow";
+        case PassMode::Mut:    return "mut";
+        case PassMode::Take:   return "take";
+    }
+    return "borrow";
+}
 
 class Checker {
 public:
     Checker(const Program& prog, DiagList& diags) : diags_(diags) {
+        for (const auto& sd : prog.structs) {
+            structs_[sd.name] = &sd;
+        }
         for (const auto& fn : prog.functions) {
+            std::vector<PassMode> pmodes;
             std::vector<std::string> ptypes;
+            pmodes.reserve(fn.params.size());
             ptypes.reserve(fn.params.size());
-            for (const auto& p : fn.params) ptypes.push_back(p.type);
-            fns_[fn.name] = {fn.return_type, std::move(ptypes)};
+            for (const auto& p : fn.params) {
+                pmodes.push_back(p.mode);
+                ptypes.push_back(p.type);
+            }
+            fns_[fn.name] = {fn.return_type, std::move(pmodes), std::move(ptypes)};
         }
     }
 
-    void check(const Program& prog) {
-        for (const auto& fn : prog.functions) {
+    void check(Program& prog) {
+        for (const auto& sd : prog.structs) {
+            check_struct(sd);
+        }
+        for (auto& fn : prog.functions) {
             check_fn(fn);
         }
     }
 
 private:
+    bool is_copy_type(const std::string& type) const {
+        if (type == "int" || type == "bool") return true;
+        auto it = structs_.find(type);
+        return it != structs_.end() && it->second->is_copy;
+    }
+
+    bool is_known_type(const std::string& type) const {
+        return type == "int" || type == "bool" || type == "void" || structs_.count(type) > 0;
+    }
+
+    const FieldDecl* find_field(const std::string& struct_name, const std::string& field) const {
+        auto it = structs_.find(struct_name);
+        if (it == structs_.end()) return nullptr;
+        for (const auto& f : it->second->fields) {
+            if (f.name == field) return &f;
+        }
+        return nullptr;
+    }
+
+    void check_struct(const StructDecl& sd) {
+        for (const auto& f : sd.fields) {
+            if (!is_known_type(f.type)) {
+                diags_.error("E0203", f.span, "unknown field type '" + f.type + "'");
+                continue;
+            }
+            if (sd.is_copy && !is_copy_type(f.type)) {
+                diags_.error("E0204", f.span,
+                             "copy struct '" + sd.name + "' cannot contain non-copy field '" + f.name + "'");
+            }
+        }
+    }
+
     void push_scope() { scopes_.emplace_back(); }
     void pop_scope() { scopes_.pop_back(); }
 
@@ -52,36 +117,76 @@ private:
         scopes_.back()[name] = std::move(info);
     }
 
-    void check_fn(const FnDecl& fn) {
+    // Conservative join: if a variable is Moved or Uninit on either branch, keep the worse state.
+    static InitState merge_state(InitState a, InitState b) {
+        if (a == InitState::Moved || b == InitState::Moved) return InitState::Moved;
+        if (a == InitState::Uninit || b == InitState::Uninit) return InitState::Uninit;
+        return InitState::Init;
+    }
+
+    void merge_scopes(const std::vector<Scope>& a, const std::vector<Scope>& b) {
+        for (size_t i = 0; i < scopes_.size() && i < a.size() && i < b.size(); ++i) {
+            for (auto& [name, info] : scopes_[i]) {
+                auto ia = a[i].find(name);
+                auto ib = b[i].find(name);
+                if (ia != a[i].end() && ib != b[i].end()) {
+                    info.state = merge_state(ia->second.state, ib->second.state);
+                }
+            }
+        }
+    }
+
+    void check_readable(const VarInfo& v, const std::string& name, const SourceSpan& span) {
+        if (v.state == InitState::Moved) {
+            diags_.error("E0301", span, "use of moved value '" + name + "'");
+        } else if (v.state == InitState::Uninit) {
+            diags_.error("E0304", span, "use of uninitialized variable '" + name + "'");
+        }
+    }
+
+    void maybe_move_from_expr(const Expr& e, const std::string& type) {
+        if (type.empty() || is_copy_type(type)) return;
+        if (e.kind == Expr::Kind::Var) {
+            if (VarInfo* v = lookup(e.name)) {
+                v->state = InitState::Moved;
+            }
+        }
+    }
+
+    void check_fn(FnDecl& fn) {
         current_ret_ = fn.return_type;
         push_scope();
         for (const auto& p : fn.params) {
-            declare(p.name, {p.type, false, true});
+            declare(p.name, {p.type, false, InitState::Init});
         }
-        for (const auto& s : fn.body) {
+        for (auto& s : fn.body) {
             check_stmt(*s);
         }
         pop_scope();
     }
 
-    void check_block(const std::vector<std::unique_ptr<Stmt>>& body) {
+    void check_block(std::vector<std::unique_ptr<Stmt>>& body) {
         push_scope();
-        for (const auto& s : body) {
+        for (auto& s : body) {
             check_stmt(*s);
         }
         pop_scope();
     }
 
-    void check_stmt(const Stmt& s) {
+    void check_stmt(Stmt& s) {
         switch (s.kind) {
             case Stmt::Kind::VarDecl: {
-                bool init = (s.expr != nullptr);
+                InitState init = s.expr ? InitState::Init : InitState::Uninit;
+                if (!is_known_type(s.type)) {
+                    diags_.error("E0203", s.span, "unknown type '" + s.type + "'");
+                }
                 if (s.expr) {
-                    std::string et = check_expr(*s.expr);
+                    std::string et = check_expr(*s.expr, s.type);
                     if (!et.empty() && et != s.type) {
                         diags_.error("E0201", s.span,
                                      "type mismatch: expected '" + s.type + "', got '" + et + "'");
                     }
+                    maybe_move_from_expr(*s.expr, s.type);
                 }
                 declare(s.name, {s.type, s.is_const, init});
                 break;
@@ -95,48 +200,76 @@ private:
                 if (v->is_const) {
                     diags_.error("E0308", s.span, "cannot assign to const variable '" + s.name + "'");
                 }
-                // Compound assignments (+=, -=, etc.) read the variable first.
-                if (s.op != "=" && !v->initialized) {
-                    diags_.error("E0304", s.span, "use of uninitialized variable '" + s.name + "'");
+                if (!s.field.empty()) {
+                    check_readable(*v, s.name, s.span);
+                    const FieldDecl* f = find_field(v->type, s.field);
+                    if (!f) {
+                        diags_.error("E0203", s.span,
+                                     "struct '" + v->type + "' has no field '" + s.field + "'");
+                        return;
+                    }
+                    std::string et = check_expr(*s.expr, f->type);
+                    if (!et.empty() && et != f->type) {
+                        diags_.error("E0201", s.span,
+                                     "type mismatch: expected '" + f->type + "', got '" + et + "'");
+                    }
+                    maybe_move_from_expr(*s.expr, f->type);
+                    return;
                 }
-                std::string et = check_expr(*s.expr);
+                if (s.op != "=") {
+                    check_readable(*v, s.name, s.span);
+                }
+                std::string et = check_expr(*s.expr, v->type);
                 if (!et.empty() && et != v->type) {
                     diags_.error("E0201", s.span,
                                  "type mismatch: expected '" + v->type + "', got '" + et + "'");
                 }
-                v->initialized = true;
+                maybe_move_from_expr(*s.expr, v->type);
+                v->state = InitState::Init;
                 break;
             }
             case Stmt::Kind::If: {
-                std::string ct = check_expr(*s.expr);
+                std::string ct = check_expr(*s.expr, "bool");
                 if (!ct.empty() && ct != "bool") {
                     diags_.error("E0201", s.expr->span, "if condition must be 'bool'");
                 }
+                std::vector<Scope> before = scopes_;
                 check_block(s.body);
+                std::vector<Scope> after_then = scopes_;
+
+                scopes_ = before;
                 if (!s.else_body.empty()) check_block(s.else_body);
+                std::vector<Scope> after_else = scopes_;
+
+                scopes_ = before;
+                merge_scopes(after_then, after_else);
                 break;
             }
             case Stmt::Kind::While: {
-                std::string ct = check_expr(*s.expr);
+                std::string ct = check_expr(*s.expr, "bool");
                 if (!ct.empty() && ct != "bool") {
                     diags_.error("E0201", s.expr->span, "while condition must be 'bool'");
                 }
+                std::vector<Scope> before = scopes_;
                 check_block(s.body);
+                merge_scopes(before, scopes_);
                 break;
             }
             case Stmt::Kind::ForRange: {
-                std::string st = check_expr(*s.expr);
-                std::string et = check_expr(*s.end_expr);
+                std::string st = check_expr(*s.expr, "int");
+                std::string et = check_expr(*s.end_expr, "int");
                 if (!st.empty() && st != "int") {
                     diags_.error("E0201", s.expr->span, "range start must be 'int'");
                 }
                 if (!et.empty() && et != "int") {
                     diags_.error("E0201", s.end_expr->span, "range end must be 'int'");
                 }
+                std::vector<Scope> before = scopes_;
                 push_scope();
-                declare(s.name, {"int", true, true});
-                for (const auto& child : s.body) check_stmt(*child);
+                declare(s.name, {"int", true, InitState::Init});
+                for (auto& child : s.body) check_stmt(*child);
                 pop_scope();
+                merge_scopes(before, scopes_);
                 break;
             }
             case Stmt::Kind::Return: {
@@ -146,23 +279,24 @@ private:
                     }
                     return;
                 }
-                std::string et = check_expr(*s.expr);
+                std::string et = check_expr(*s.expr, current_ret_);
                 if (!et.empty() && et != current_ret_) {
                     diags_.error("E0201", s.span,
                                  "return type mismatch: expected '" + current_ret_ + "', got '" + et + "'");
                 }
+                maybe_move_from_expr(*s.expr, current_ret_);
                 break;
             }
             case Stmt::Kind::Break:
             case Stmt::Kind::Continue:
                 break;
             case Stmt::Kind::ExprStmt:
-                check_expr(*s.expr);
+                check_expr(*s.expr, "");
                 break;
         }
     }
 
-    std::string check_expr(const Expr& e) {
+    std::string check_expr(Expr& e, const std::string& expected) {
         switch (e.kind) {
             case Expr::Kind::IntLit:  return "int";
             case Expr::Kind::BoolLit: return "bool";
@@ -172,13 +306,50 @@ private:
                     diags_.error("E0203", e.span, "undefined variable '" + e.name + "'");
                     return "";
                 }
-                if (!v->initialized) {
-                    diags_.error("E0304", e.span, "use of uninitialized variable '" + e.name + "'");
-                }
+                check_readable(*v, e.name, e.span);
                 return v->type;
             }
+            case Expr::Kind::FieldAccess: {
+                std::string obj_type = check_expr(*e.lhs, "");
+                if (obj_type.empty()) return "";
+                const FieldDecl* f = find_field(obj_type, e.name);
+                if (!f) {
+                    diags_.error("E0203", e.span,
+                                 "type '" + obj_type + "' has no field '" + e.name + "'");
+                    return "";
+                }
+                return f->type;
+            }
+            case Expr::Kind::StructLit: {
+                auto it = structs_.find(expected);
+                if (it == structs_.end()) {
+                    diags_.error("E0201", e.span, "cannot infer struct type for literal");
+                    return "";
+                }
+                e.name = expected;
+                const StructDecl* sd = it->second;
+                for (auto& fi : e.fields) {
+                    const FieldDecl* f = find_field(sd->name, fi.name);
+                    if (!f) {
+                        diags_.error("E0203", fi.span,
+                                     "struct '" + sd->name + "' has no field '" + fi.name + "'");
+                        continue;
+                    }
+                    std::string vt = check_expr(*fi.value, f->type);
+                    if (!vt.empty() && vt != f->type) {
+                        diags_.error("E0201", fi.span,
+                                     "field '" + fi.name + "' expects '" + f->type + "', got '" + vt + "'");
+                    }
+                    maybe_move_from_expr(*fi.value, f->type);
+                }
+                if (e.fields.size() != sd->fields.size()) {
+                    diags_.error("E0201", e.span,
+                                 "struct literal for '" + sd->name + "' has wrong field count");
+                }
+                return expected;
+            }
             case Expr::Kind::Unary: {
-                std::string rt = check_expr(*e.rhs);
+                std::string rt = check_expr(*e.rhs, e.op == "!" ? "bool" : "int");
                 if (e.op == "!" && !rt.empty() && rt != "bool") {
                     diags_.error("E0201", e.span, "'!' requires 'bool'");
                 }
@@ -188,8 +359,8 @@ private:
                 return rt;
             }
             case Expr::Kind::Binary: {
-                std::string lt = check_expr(*e.lhs);
-                std::string rt = check_expr(*e.rhs);
+                std::string lt = check_expr(*e.lhs, "");
+                std::string rt = check_expr(*e.rhs, "");
                 if (e.op == "&&" || e.op == "||") {
                     if ((!lt.empty() && lt != "bool") || (!rt.empty() && rt != "bool")) {
                         diags_.error("E0201", e.span, "'" + e.op + "' requires 'bool' operands");
@@ -221,17 +392,60 @@ private:
                 }
                 const FnSig& sig = it->second;
                 if (e.args.size() != sig.param_types.size()) {
-                    diags_.error("E0203", e.span,
-                                 "wrong argument count for '" + e.name + "'");
+                    diags_.error("E0203", e.span, "wrong argument count for '" + e.name + "'");
                     return sig.return_type;
                 }
+
+                // S5 exclusivity tracking per root variable within a single call.
+                std::unordered_set<std::string> exclusive_roots;
+                std::unordered_set<std::string> read_roots;
+                std::vector<std::string> to_move;
+
                 for (size_t i = 0; i < e.args.size(); ++i) {
-                    std::string at = check_expr(*e.args[i]);
+                    const CallArg& arg = e.args[i];
+                    PassMode want = sig.param_modes[i];
+                    if (arg.mode != want) {
+                        diags_.error("E0302", arg.span,
+                                     std::string("expected '") + mode_name(want) +
+                                     "' at call site, got '" + mode_name(arg.mode) + "'");
+                    }
+
+                    std::string at = check_expr(*arg.value, sig.param_types[i]);
                     if (!at.empty() && at != sig.param_types[i]) {
-                        diags_.error("E0201", e.args[i]->span,
+                        diags_.error("E0201", arg.value->span,
                                      "argument type mismatch: expected '" + sig.param_types[i] +
                                      "', got '" + at + "'");
                     }
+
+                    std::string root = root_place(*arg.value);
+                    if (!root.empty()) {
+                        if (arg.mode == PassMode::Mut) {
+                            if (VarInfo* v = lookup(root); v && v->is_const) {
+                                diags_.error("E0308", arg.span,
+                                             "cannot borrow const variable '" + root + "' as mut");
+                            }
+                        }
+                        if (arg.mode == PassMode::Mut || arg.mode == PassMode::Take) {
+                            if (exclusive_roots.count(root) || read_roots.count(root)) {
+                                diags_.error("E0303", arg.span,
+                                             "overlapping borrow of '" + root + "'");
+                            }
+                            exclusive_roots.insert(root);
+                        } else {
+                            if (exclusive_roots.count(root)) {
+                                diags_.error("E0303", arg.span,
+                                             "overlapping borrow of '" + root + "'");
+                            }
+                            read_roots.insert(root);
+                        }
+                        if (want == PassMode::Take && !is_copy_type(sig.param_types[i])) {
+                            to_move.push_back(root);
+                        }
+                    }
+                }
+
+                for (const auto& name : to_move) {
+                    if (VarInfo* v = lookup(name)) v->state = InitState::Moved;
                 }
                 return sig.return_type;
             }
@@ -240,14 +454,15 @@ private:
     }
 
     DiagList& diags_;
+    std::unordered_map<std::string, const StructDecl*> structs_;
     std::unordered_map<std::string, FnSig> fns_;
-    std::vector<std::unordered_map<std::string, VarInfo>> scopes_;
+    std::vector<Scope> scopes_;
     std::string current_ret_;
 };
 
 } // namespace
 
-void check_program(const Program& prog, DiagList& diags) {
+void check_program(Program& prog, DiagList& diags) {
     Checker checker(prog, diags);
     checker.check(prog);
 }
