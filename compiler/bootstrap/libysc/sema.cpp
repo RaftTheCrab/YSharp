@@ -26,6 +26,14 @@ struct FnSig {
 
 using Scope = std::unordered_map<std::string, VarInfo>;
 
+static bool is_opt(const std::string& type) {
+    return !type.empty() && type.back() == '?';
+}
+
+static std::string opt_inner(const std::string& type) {
+    return is_opt(type) ? type.substr(0, type.size() - 1) : type;
+}
+
 // Root variable name of a place expression (e.g. `p.x` -> `p`).
 static std::string root_place(const Expr& e) {
     if (e.kind == Expr::Kind::Var) return e.name;
@@ -78,6 +86,7 @@ public:
 
 private:
     bool is_copy_type(const std::string& type) const {
+        if (is_opt(type)) return is_copy_type(opt_inner(type));
         if (type == "int" || type == "bool") return true;
         auto it = structs_.find(type);
         if (it != structs_.end()) return it->second->is_copy;
@@ -86,8 +95,29 @@ private:
     }
 
     bool is_known_type(const std::string& type) const {
+        if (is_opt(type)) return is_known_type(opt_inner(type));
         return type == "int" || type == "bool" || type == "void" ||
                structs_.count(type) > 0 || enums_.count(type) > 0;
+    }
+
+    // Checks compatibility against expected type, tagging implicit T -> T? wrapping
+    // and rejecting unwrapped T? where T is expected (rule S9, E0202).
+    bool check_assignable(Expr& e, const std::string& actual, const std::string& expected,
+                          const SourceSpan& span, const char* context) {
+        if (actual.empty() || expected.empty() || actual == expected) return true;
+        if (is_opt(expected) && actual == opt_inner(expected)) {
+            e.wrap_opt_type = actual;
+            return true;
+        }
+        if (is_opt(actual) && !is_opt(expected)) {
+            diags_.error("E0202", span,
+                         std::string("optional type '") + actual +
+                         "' must be unwrapped before use");
+            return false;
+        }
+        diags_.error("E0201", span,
+                     std::string(context) + ": expected '" + expected + "', got '" + actual + "'");
+        return false;
     }
 
     const EnumVariant* find_variant(const std::string& enum_name, const std::string& variant) const {
@@ -222,7 +252,8 @@ private:
     void check_stmt(Stmt& s) {
         switch (s.kind) {
             case Stmt::Kind::VarDecl: {
-                InitState init = s.expr ? InitState::Init : InitState::Uninit;
+                // Rule S1 exception: `T?` without initializer starts as `none`.
+                InitState init = (s.expr || is_opt(s.type)) ? InitState::Init : InitState::Uninit;
                 if (!is_known_type(s.type)) {
                     diags_.error("E0203", s.span, "unknown type '" + s.type + "'");
                 }
@@ -239,10 +270,7 @@ private:
                             }
                             for (auto& el : s.expr->elems) {
                                 std::string et = check_expr(*el, s.type);
-                                if (!et.empty() && et != s.type) {
-                                    diags_.error("E0201", el->span,
-                                                 "array element expects '" + s.type + "', got '" + et + "'");
-                                }
+                                check_assignable(*el, et, s.type, el->span, "array element mismatch");
                             }
                         }
                     }
@@ -251,10 +279,7 @@ private:
                 }
                 if (s.expr) {
                     std::string et = check_expr(*s.expr, s.type);
-                    if (!et.empty() && et != s.type) {
-                        diags_.error("E0201", s.span,
-                                     "type mismatch: expected '" + s.type + "', got '" + et + "'");
-                    }
+                    check_assignable(*s.expr, et, s.type, s.span, "type mismatch");
                     maybe_move_from_expr(*s.expr, s.type);
                 }
                 declare(s.name, {s.type, s.is_const, init, -1});
@@ -308,15 +333,36 @@ private:
                     check_readable(*v, s.name, s.span);
                 }
                 std::string et = check_expr(*s.expr, v->type);
-                if (!et.empty() && et != v->type) {
-                    diags_.error("E0201", s.span,
-                                 "type mismatch: expected '" + v->type + "', got '" + et + "'");
-                }
+                check_assignable(*s.expr, et, v->type, s.span, "type mismatch");
                 maybe_move_from_expr(*s.expr, v->type);
                 v->state = InitState::Init;
                 break;
             }
             case Stmt::Kind::If: {
+                if (!s.unwrap_binding.empty()) {
+                    std::string ot = check_expr(*s.expr, "");
+                    if (!ot.empty() && !is_opt(ot)) {
+                        diags_.error("E0201", s.expr->span,
+                                     "if-unwrap requires an optional type, got '" + ot + "'");
+                    }
+                    s.unwrap_type = is_opt(ot) ? opt_inner(ot) : "";
+                    std::vector<Scope> before = scopes_;
+                    push_scope();
+                    if (!s.unwrap_type.empty()) {
+                        declare(s.unwrap_binding, {s.unwrap_type, true, InitState::Init});
+                    }
+                    for (auto& child : s.body) check_stmt(*child);
+                    pop_scope();
+                    std::vector<Scope> after_then = scopes_;
+
+                    scopes_ = before;
+                    if (!s.else_body.empty()) check_block(s.else_body);
+                    std::vector<Scope> after_else = scopes_;
+
+                    scopes_ = before;
+                    merge_scopes(after_then, after_else);
+                    break;
+                }
                 std::string ct = check_expr(*s.expr, "bool");
                 if (!ct.empty() && ct != "bool") {
                     diags_.error("E0201", s.expr->span, "if condition must be 'bool'");
@@ -435,10 +481,7 @@ private:
                     return;
                 }
                 std::string et = check_expr(*s.expr, current_ret_);
-                if (!et.empty() && et != current_ret_) {
-                    diags_.error("E0201", s.span,
-                                 "return type mismatch: expected '" + current_ret_ + "', got '" + et + "'");
-                }
+                check_assignable(*s.expr, et, current_ret_, s.span, "return type mismatch");
                 maybe_move_from_expr(*s.expr, current_ret_);
                 break;
             }
@@ -455,6 +498,26 @@ private:
         switch (e.kind) {
             case Expr::Kind::IntLit:  return "int";
             case Expr::Kind::BoolLit: return "bool";
+            case Expr::Kind::NoneLit:
+                if (!is_opt(expected)) {
+                    diags_.error("E0201", e.span, "'none' requires an optional type");
+                    return "";
+                }
+                e.name = opt_inner(expected);
+                return expected;
+            case Expr::Kind::OptElse: {
+                std::string lt = check_expr(*e.lhs, "");
+                if (!lt.empty() && !is_opt(lt)) {
+                    diags_.error("E0201", e.lhs->span,
+                                 "'else' fallback requires an optional type, got '" + lt + "'");
+                    return "";
+                }
+                std::string inner = is_opt(lt) ? opt_inner(lt) : expected;
+                e.name = inner;
+                std::string rt = check_expr(*e.rhs, inner);
+                check_assignable(*e.rhs, rt, inner, e.rhs->span, "fallback type mismatch");
+                return inner;
+            }
             case Expr::Kind::Var: {
                 VarInfo* v = lookup(e.name);
                 if (!v) {
@@ -637,11 +700,8 @@ private:
                     }
 
                     std::string at = check_expr(*arg.value, sig.param_types[i]);
-                    if (!at.empty() && at != sig.param_types[i]) {
-                        diags_.error("E0201", arg.value->span,
-                                     "argument type mismatch: expected '" + sig.param_types[i] +
-                                     "', got '" + at + "'");
-                    }
+                    check_assignable(*arg.value, at, sig.param_types[i], arg.value->span,
+                                     "argument type mismatch");
 
                     std::string root = root_place(*arg.value);
                     if (!root.empty()) {

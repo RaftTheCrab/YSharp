@@ -39,14 +39,17 @@ struct Expr {
         EnumInit,
         ArrayLit,
         Index,
+        NoneLit,
+        OptElse,
     };
 
     Kind kind;
     SourceSpan span;
     int64_t int_val = 0;        // IntLit value, or array length populated by sema for Index
     bool bool_val = false;
-    std::string name;           // var/callee/field name, resolved struct type, or enum name
+    std::string name;           // var/callee/field/struct/enum name, or inner T for NoneLit/OptElse
     std::string variant;        // variant name for EnumInit
+    std::string wrap_opt_type;  // non-empty when sema wraps a T expr into T?
     std::string op;
     std::unique_ptr<Expr> lhs;
     std::unique_ptr<Expr> rhs;
@@ -73,6 +76,8 @@ struct Stmt {
     int64_t array_len = -1;     // >= 0 for fixed array T[N] decl or index assign
     std::string name;           // var name, or resolved enum type for Match
     std::string field;          // non-empty for field assignment (p.x = ...)
+    std::string unwrap_binding; // non-empty for `if opt |val|`
+    std::string unwrap_type;    // inner T populated by sema for `if opt |val|`
     std::string op;
     std::unique_ptr<Expr> expr;
     std::unique_ptr<Expr> index_expr;

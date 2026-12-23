@@ -7,6 +7,7 @@ namespace ysc {
 // Pratt precedence levels (higher binds tighter). DotDot is omitted so `for i in a..b` stops at `..`.
 static int infix_prec(TokenKind kind) {
     switch (kind) {
+        case TokenKind::KwElse:  return 2;
         case TokenKind::OrOr:    return 5;
         case TokenKind::AndAnd:  return 6;
         case TokenKind::EqEq:
@@ -144,8 +145,10 @@ StructDecl Parser::parse_struct(bool is_copy) {
 FnDecl Parser::parse_fn() {
     FnDecl fn;
     const Token& ret = expect(TokenKind::Ident, "return type");
+    std::string ret_type = std::string(ret.text);
+    if (match(TokenKind::Question)) ret_type += "?";
     const Token& name = expect(TokenKind::Ident, "function name");
-    fn.return_type = std::string(ret.text);
+    fn.return_type = std::move(ret_type);
     fn.name = std::string(name.text);
     fn.span = name.span;
 
@@ -156,8 +159,10 @@ FnDecl Parser::parse_fn() {
             if (match(TokenKind::KwMut)) mode = PassMode::Mut;
             else if (match(TokenKind::KwTake)) mode = PassMode::Take;
             const Token& ptype = expect(TokenKind::Ident, "parameter type");
+            std::string pt = std::string(ptype.text);
+            if (match(TokenKind::Question)) pt += "?";
             const Token& pname = expect(TokenKind::Ident, "parameter name");
-            fn.params.push_back({mode, std::string(ptype.text), std::string(pname.text), pname.span});
+            fn.params.push_back({mode, std::move(pt), std::string(pname.text), pname.span});
             if (!match(TokenKind::Comma)) break;
         }
     }
@@ -210,6 +215,11 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         s->kind = Stmt::Kind::If;
         s->span = tokens_[pos_ - 1].span;
         s->expr = parse_expr();
+        if (match(TokenKind::Pipe)) {
+            const Token& bind = expect(TokenKind::Ident, "binding name");
+            s->unwrap_binding = std::string(bind.text);
+            expect(TokenKind::Pipe, "'|'");
+        }
         s->body = parse_block();
         if (match(TokenKind::KwElse)) {
             if (peek().kind == TokenKind::KwIf) {
@@ -283,18 +293,22 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         return s;
     }
 
-    // Variable declaration: [const] <type>['['<N>']'] <name> [= <expr>];
+    // Variable declaration: [const] <type>[?|<N>] <name> [= <expr>];
+    bool is_opt_decl = (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Question &&
+                        peek(2).kind == TokenKind::Ident);
     bool is_array_decl = (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::LBracket &&
                           peek(2).kind == TokenKind::IntLit && peek(3).kind == TokenKind::RBracket &&
                           peek(4).kind == TokenKind::Ident);
-    if (peek().kind == TokenKind::KwConst || is_array_decl ||
+    if (peek().kind == TokenKind::KwConst || is_opt_decl || is_array_decl ||
         (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Ident)) {
         auto s = std::make_unique<Stmt>();
         s->kind = Stmt::Kind::VarDecl;
         s->span = peek().span;
         if (match(TokenKind::KwConst)) s->is_const = true;
         s->type = std::string(expect(TokenKind::Ident, "type").text);
-        if (match(TokenKind::LBracket)) {
+        if (match(TokenKind::Question)) {
+            s->type += "?";
+        } else if (match(TokenKind::LBracket)) {
             const Token& len_tok = expect(TokenKind::IntLit, "array length");
             int64_t len = 0;
             for (char c : len_tok.text) {
@@ -392,9 +406,13 @@ std::unique_ptr<Expr> Parser::parse_expr(int min_prec) {
         if (!rhs) return nullptr;
 
         auto bin = std::make_unique<Expr>();
-        bin->kind = Expr::Kind::Binary;
+        if (op_tok.kind == TokenKind::KwElse) {
+            bin->kind = Expr::Kind::OptElse;
+        } else {
+            bin->kind = Expr::Kind::Binary;
+            bin->op = std::string(op_tok.text);
+        }
         bin->span = op_tok.span;
-        bin->op = std::string(op_tok.text);
         bin->lhs = std::move(lhs);
         bin->rhs = std::move(rhs);
         lhs = std::move(bin);
@@ -473,6 +491,13 @@ std::unique_ptr<Expr> Parser::parse_primary() {
         e->kind = Expr::Kind::IntLit;
         e->span = t.span;
         e->int_val = val;
+        return e;
+    }
+    if (t.kind == TokenKind::KwNone) {
+        advance();
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::NoneLit;
+        e->span = t.span;
         return e;
     }
     if (t.kind == TokenKind::KwTrue || t.kind == TokenKind::KwFalse) {

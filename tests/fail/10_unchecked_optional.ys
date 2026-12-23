@@ -1,0 +1,6 @@
+// expect_error: E0202
+int main() {
+    int? maybe;
+    int x = maybe;
+    return x;
+}

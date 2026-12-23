@@ -22,6 +22,7 @@ static TokenKind lookup_keyword(std::string_view text) {
     if (text == "continue") return TokenKind::KwContinue;
     if (text == "true")     return TokenKind::KwTrue;
     if (text == "false")    return TokenKind::KwFalse;
+    if (text == "none")     return TokenKind::KwNone;
     return TokenKind::Ident;
 }
 
@@ -160,6 +161,8 @@ std::vector<Token> Lexer::tokenize() {
             case '<': tokens.push_back({TokenKind::Lt, ch, span}); break;
             case '>': tokens.push_back({TokenKind::Gt, ch, span}); break;
             case '!': tokens.push_back({TokenKind::Bang, ch, span}); break;
+            case '?': tokens.push_back({TokenKind::Question, ch, span}); break;
+            case '|': tokens.push_back({TokenKind::Pipe, ch, span}); break;
             default:
                 diags_.error("E0102", span, std::string("unexpected character '") + c + "'");
                 tokens.push_back({TokenKind::Invalid, ch, span});

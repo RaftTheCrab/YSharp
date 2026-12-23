@@ -1,0 +1,18 @@
+// expect_exit: 42
+int? find_positive(int x) {
+    if x > 0 {
+        return x;
+    }
+    return none;
+}
+
+int main() {
+    int? empty;
+    int a = empty else 10;
+    int b = find_positive(-5) else 20;
+    int c = 0;
+    if find_positive(12) |v| {
+        c = v;
+    }
+    return a + b + c;
+}

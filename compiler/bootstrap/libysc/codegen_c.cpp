@@ -18,6 +18,7 @@ static std::string escape_line_path(const std::string& path) {
 }
 
 static std::string map_type(const std::string& t) {
+    if (!t.empty() && t.back() == '?') return "ys_opt_" + t.substr(0, t.size() - 1);
     if (t == "int") return "int32_t";
     if (t == "bool") return "bool";
     if (t == "void") return "void";
@@ -48,13 +49,35 @@ struct EmitCtx {
     int tmp_counter = 0;
 };
 
+static void emit_expr_raw(std::ostringstream& out, const Expr& e, const EmitCtx& ctx);
+
 static void emit_expr(std::ostringstream& out, const Expr& e, const EmitCtx& ctx) {
+    if (!e.wrap_opt_type.empty()) {
+        out << "(ys_opt_" << e.wrap_opt_type << "){ .has_value = true, .value = ";
+        emit_expr_raw(out, e, ctx);
+        out << " }";
+        return;
+    }
+    emit_expr_raw(out, e, ctx);
+}
+
+static void emit_expr_raw(std::ostringstream& out, const Expr& e, const EmitCtx& ctx) {
     switch (e.kind) {
         case Expr::Kind::IntLit:
             out << e.int_val;
             break;
         case Expr::Kind::BoolLit:
             out << (e.bool_val ? "true" : "false");
+            break;
+        case Expr::Kind::NoneLit:
+            out << "(ys_opt_" << e.name << "){ .has_value = false }";
+            break;
+        case Expr::Kind::OptElse:
+            out << "ys_opt_else_" << e.name << "(";
+            emit_expr(out, *e.lhs, ctx);
+            out << ", ";
+            emit_expr(out, *e.rhs, ctx);
+            out << ")";
             break;
         case Expr::Kind::Var:
             if (ctx.mut_params.count(e.name)) out << "(*" << e.name << ")";
@@ -163,6 +186,8 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             if (s.expr) {
                 out << " = ";
                 emit_expr(out, *s.expr, ctx);
+            } else if (!s.type.empty() && s.type.back() == '?') {
+                out << " = { .has_value = false }";
             }
             out << ";\n";
             break;
@@ -193,6 +218,32 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             break;
         }
         case Stmt::Kind::If:
+            if (!s.unwrap_binding.empty()) {
+                std::string tmp = "_ys_o" + std::to_string(ctx.tmp_counter++);
+                out << "{\n";
+                emit_indent(out, depth + 1);
+                out << "ys_opt_" << s.unwrap_type << " " << tmp << " = ";
+                emit_expr(out, *s.expr, ctx);
+                out << ";\n";
+                emit_indent(out, depth + 1);
+                out << "if (" << tmp << ".has_value) {\n";
+                emit_indent(out, depth + 2);
+                out << "const " << map_type(s.unwrap_type) << " " << s.unwrap_binding
+                    << " = " << tmp << ".value;\n";
+                for (const auto& child : s.body) emit_stmt(out, *child, depth + 2, ctx);
+                emit_indent(out, depth + 1);
+                out << "}";
+                if (!s.else_body.empty()) {
+                    out << " else {\n";
+                    for (const auto& child : s.else_body) emit_stmt(out, *child, depth + 2, ctx);
+                    emit_indent(out, depth + 1);
+                    out << "}";
+                }
+                out << "\n";
+                emit_indent(out, depth);
+                out << "}\n";
+                break;
+            }
             out << "if (";
             emit_expr(out, *s.expr, ctx);
             out << ") {\n";
@@ -313,9 +364,45 @@ static void emit_fn_sig(std::ostringstream& out, const FnDecl& fn) {
     out << ")";
 }
 
+static void collect_opt_types_expr(const Expr& e, std::unordered_set<std::string>& opts) {
+    if (!e.wrap_opt_type.empty()) opts.insert(e.wrap_opt_type);
+    if ((e.kind == Expr::Kind::NoneLit || e.kind == Expr::Kind::OptElse) && !e.name.empty()) {
+        opts.insert(e.name);
+    }
+    if (e.lhs) collect_opt_types_expr(*e.lhs, opts);
+    if (e.rhs) collect_opt_types_expr(*e.rhs, opts);
+    for (const auto& a : e.args) if (a.value) collect_opt_types_expr(*a.value, opts);
+    for (const auto& f : e.fields) if (f.value) collect_opt_types_expr(*f.value, opts);
+    for (const auto& el : e.elems) if (el) collect_opt_types_expr(*el, opts);
+}
+
+static void collect_opt_types_stmt(const Stmt& s, std::unordered_set<std::string>& opts) {
+    if (!s.type.empty() && s.type.back() == '?') opts.insert(s.type.substr(0, s.type.size() - 1));
+    if (!s.unwrap_type.empty()) opts.insert(s.unwrap_type);
+    if (s.expr) collect_opt_types_expr(*s.expr, opts);
+    if (s.index_expr) collect_opt_types_expr(*s.index_expr, opts);
+    if (s.end_expr) collect_opt_types_expr(*s.end_expr, opts);
+    for (const auto& c : s.body) collect_opt_types_stmt(*c, opts);
+    for (const auto& c : s.else_body) collect_opt_types_stmt(*c, opts);
+    for (const auto& a : s.arms) for (const auto& c : a.body) collect_opt_types_stmt(*c, opts);
+}
+
 std::string emit_c17(const Program& prog) {
     std::ostringstream out;
     out << "#include \"ys_runtime.h\"\n\n";
+
+    std::unordered_set<std::string> opt_types;
+    for (const auto& fn : prog.functions) {
+        if (!fn.return_type.empty() && fn.return_type.back() == '?') {
+            opt_types.insert(fn.return_type.substr(0, fn.return_type.size() - 1));
+        }
+        for (const auto& p : fn.params) {
+            if (!p.type.empty() && p.type.back() == '?') {
+                opt_types.insert(p.type.substr(0, p.type.size() - 1));
+            }
+        }
+        for (const auto& s : fn.body) collect_opt_types_stmt(*s, opt_types);
+    }
 
     for (const auto& sd : prog.structs) {
         out << "typedef struct ys_" << sd.name << " {\n";
@@ -353,6 +440,17 @@ std::string emit_c17(const Program& prog) {
             out << "    } data;\n";
         }
         out << "} ys_" << ed.name << ";\n\n";
+    }
+
+    for (const auto& t : opt_types) {
+        std::string ct = map_type(t);
+        out << "typedef struct ys_opt_" << t << " {\n";
+        out << "    bool has_value;\n";
+        out << "    " << ct << " value;\n";
+        out << "} ys_opt_" << t << ";\n\n";
+        out << "static inline " << ct << " ys_opt_else_" << t << "(ys_opt_" << t << " o, " << ct << " fb) {\n";
+        out << "    return o.has_value ? o.value : fb;\n";
+        out << "}\n\n";
     }
 
     // Forward declarations allow calling functions defined later in the file.
