@@ -1,0 +1,11 @@
+// expect_error: E0203
+interface Ordered {
+    bool less_than(Self other);
+}
+
+impl Ordered for int {
+}
+
+int main() {
+    return 0;
+}

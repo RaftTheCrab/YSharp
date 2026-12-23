@@ -141,18 +141,34 @@ struct Param {
     SourceSpan span;
 };
 
+struct InterfaceMethod {
+    std::string return_type;
+    std::string name;
+    std::vector<Param> params;
+    SourceSpan span;
+};
+
+struct InterfaceDecl {
+    bool is_pub = false;
+    std::string name;
+    SourceSpan span;
+    std::vector<InterfaceMethod> methods;
+};
+
 struct FnDecl {
     std::string owner_type; // non-empty for methods inside `impl Type`
     bool is_pub = false;
     std::string return_type;
     std::string name;
     std::vector<std::string> type_params;
+    std::vector<std::string> type_param_bounds;
     SourceSpan span;
     std::vector<Param> params;
     std::vector<std::unique_ptr<Stmt>> body;
 };
 
 struct ImplDecl {
+    std::string interface_name; // non-empty for `impl Interface for Type`
     std::string target_type;
     SourceSpan span;
     std::vector<FnDecl> methods;
@@ -192,6 +208,7 @@ struct Program {
     std::vector<ModuleImport> imports;
     std::vector<ModuleExport> mod_exports;
     std::vector<CImport> c_imports;
+    std::vector<InterfaceDecl> interfaces;
     std::vector<StructDecl> structs;
     std::vector<EnumDecl> enums;
     std::vector<GlobalDecl> globals;

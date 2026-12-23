@@ -542,12 +542,24 @@ public:
             }
             fns_[fn.name] = {fn.return_type, std::move(pmodes), std::move(ptypes)};
         }
+        for (const auto& id : prog.interfaces) {
+            interfaces_[id.name] = &id;
+        }
         for (const auto& imp : prog.impls) {
+            if (!imp.interface_name.empty()) {
+                impl_ifaces_[canon_type(imp.target_type)].insert(imp.interface_name);
+            }
             for (const auto& m : imp.methods) {
                 std::vector<PassMode> pmodes;
                 std::vector<std::string> ptypes;
-                pmodes.reserve(m.params.size());
-                ptypes.reserve(m.params.size());
+                bool has_self = !m.params.empty() && m.params[0].name == "self";
+                if (!imp.interface_name.empty() && !has_self) {
+                    pmodes.push_back(PassMode::Borrow);
+                    ptypes.push_back(canon_type(imp.target_type));
+                    has_self = true;
+                }
+                pmodes.reserve(pmodes.size() + m.params.size());
+                ptypes.reserve(ptypes.size() + m.params.size());
                 for (const auto& p : m.params) {
                     pmodes.push_back(p.mode);
                     ptypes.push_back(p.type);
@@ -556,8 +568,8 @@ public:
                 sig.return_type = m.return_type;
                 sig.param_modes = std::move(pmodes);
                 sig.param_types = std::move(ptypes);
-                sig.is_instance = !m.params.empty() && m.params[0].name == "self";
-                methods_[imp.target_type + "::" + m.name] = std::move(sig);
+                sig.is_instance = has_self;
+                methods_[canon_type(imp.target_type) + "::" + m.name] = std::move(sig);
             }
         }
     }
@@ -578,7 +590,28 @@ public:
             if (!is_known_type(imp.target_type)) {
                 diags_.error("E0203", imp.span, "unknown impl target type '" + imp.target_type + "'");
             }
+            if (!imp.interface_name.empty()) {
+                auto iit = interfaces_.find(imp.interface_name);
+                if (iit == interfaces_.end()) {
+                    diags_.error("E0203", imp.span,
+                                 "unknown interface '" + imp.interface_name + "'");
+                } else {
+                    for (const auto& req : iit->second->methods) {
+                        std::string key = canon_type(imp.target_type) + "::" + req.name;
+                        if (!methods_.count(key)) {
+                            diags_.error("E0203", imp.span,
+                                         "type '" + imp.target_type + "' is missing method '" +
+                                         req.name + "' required by interface '" +
+                                         imp.interface_name + "'");
+                        }
+                    }
+                }
+            }
             for (auto& m : imp.methods) {
+                if (!imp.interface_name.empty() && (m.params.empty() || m.params[0].name != "self")) {
+                    m.params.insert(m.params.begin(),
+                                    {PassMode::Borrow, imp.target_type, "self", m.span});
+                }
                 check_fn(m);
             }
         }
@@ -743,6 +776,20 @@ private:
         }
         std::string mangled = mangle_generic(base, args);
         if (fns_.count(mangled)) return mangled;
+
+        for (size_t i = 0; i < tmpl.type_params.size(); ++i) {
+            if (i < tmpl.type_param_bounds.size() && !tmpl.type_param_bounds[i].empty()) {
+                const std::string& bound = tmpl.type_param_bounds[i];
+                std::string ct = canon_type(args[i]);
+                auto sit = impl_ifaces_.find(ct);
+                if (sit == impl_ifaces_.end() || !sit->second.count(bound)) {
+                    diags_.error("E0203", span,
+                                 "type '" + args[i] + "' does not implement interface '" +
+                                 bound + "' required by '" + base + "'");
+                    return "";
+                }
+            }
+        }
 
         std::unordered_map<std::string, std::string> tmap;
         for (size_t i = 0; i < tmpl.type_params.size(); ++i) {
@@ -2473,6 +2520,8 @@ private:
     }
 
     DiagList& diags_;
+    std::unordered_map<std::string, const InterfaceDecl*> interfaces_;
+    std::unordered_map<std::string, std::unordered_set<std::string>> impl_ifaces_;
     std::unordered_map<std::string, const StructDecl*> structs_;
     std::unordered_map<std::string, const StructDecl*> generic_structs_;
     std::unordered_map<std::string, const EnumDecl*> enums_;

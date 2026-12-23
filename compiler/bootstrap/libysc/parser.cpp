@@ -203,6 +203,38 @@ Program Parser::parse_program() {
                 expect(TokenKind::Semicolon, "';'");
                 prog.imports.push_back(std::move(mimp));
             }
+        } else if (peek().kind == TokenKind::KwInterface) {
+            InterfaceDecl id;
+            id.span = advance().span;
+            id.is_pub = is_pub;
+            id.name = std::string(expect(TokenKind::Ident, "interface name").text);
+            expect(TokenKind::LBrace, "'{'");
+            while (peek().kind != TokenKind::RBrace && peek().kind != TokenKind::Eof) {
+                InterfaceMethod m;
+                m.return_type = parse_type();
+                const Token& mn = expect(TokenKind::Ident, "method name");
+                m.name = std::string(mn.text);
+                m.span = mn.span;
+                expect(TokenKind::LParen, "'('");
+                if (peek().kind != TokenKind::RParen) {
+                    while (true) {
+                        Param p;
+                        if (match(TokenKind::KwMut)) p.mode = PassMode::Mut;
+                        else if (match(TokenKind::KwTake)) p.mode = PassMode::Take;
+                        p.type = parse_type();
+                        const Token& pn = expect(TokenKind::Ident, "parameter name");
+                        p.name = std::string(pn.text);
+                        p.span = pn.span;
+                        m.params.push_back(std::move(p));
+                        if (!match(TokenKind::Comma)) break;
+                    }
+                }
+                expect(TokenKind::RParen, "')'");
+                expect(TokenKind::Semicolon, "';'");
+                id.methods.push_back(std::move(m));
+            }
+            expect(TokenKind::RBrace, "'}'");
+            prog.interfaces.push_back(std::move(id));
         } else if (peek().kind == TokenKind::KwImpl) {
             prog.impls.push_back(parse_impl());
         } else if (peek().kind == TokenKind::KwConst) {
@@ -312,9 +344,16 @@ StructDecl Parser::parse_struct(bool is_copy) {
 ImplDecl Parser::parse_impl() {
     ImplDecl imp;
     expect(TokenKind::KwImpl, "'impl'");
-    const Token& target = expect(TokenKind::Ident, "type name");
-    imp.target_type = std::string(target.text);
-    imp.span = target.span;
+    const Token& first = expect(TokenKind::Ident, "type or interface name");
+    if (match(TokenKind::KwFor)) {
+        imp.interface_name = std::string(first.text);
+        const Token& target = expect(TokenKind::Ident, "type name");
+        imp.target_type = std::string(target.text);
+        imp.span = target.span;
+    } else {
+        imp.target_type = std::string(first.text);
+        imp.span = first.span;
+    }
     expect(TokenKind::LBrace, "'{'");
     while (peek().kind != TokenKind::RBrace && peek().kind != TokenKind::Eof) {
         imp.methods.push_back(parse_fn(imp.target_type));
@@ -338,6 +377,11 @@ FnDecl Parser::parse_fn(const std::string& owner_type) {
     if (match(TokenKind::Lt)) {
         while (true) {
             fn.type_params.push_back(std::string(expect(TokenKind::Ident, "type parameter").text));
+            std::string bound;
+            if (match(TokenKind::Colon)) {
+                bound = std::string(expect(TokenKind::Ident, "interface constraint").text);
+            }
+            fn.type_param_bounds.push_back(std::move(bound));
             if (!match(TokenKind::Comma)) break;
         }
         expect(TokenKind::Gt, "'>'");

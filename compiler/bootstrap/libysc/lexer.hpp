@@ -20,6 +20,7 @@ enum class TokenKind {
     KwEnum,
     KwImpl,
     KwImport,
+    KwInterface,
     KwMatch,
     KwMut,
     KwTake,

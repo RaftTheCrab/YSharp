@@ -1,0 +1,32 @@
+// expect_exit: 42
+interface Ordered {
+    bool less_than(Self other);
+}
+
+impl Ordered for int {
+    bool less_than(int other) {
+        return self < other;
+    }
+}
+
+impl Ordered for float {
+    bool less_than(float other) {
+        return self < other;
+    }
+}
+
+T largest<T: Ordered>(T a, T b) {
+    if a.less_than(b) {
+        return b;
+    }
+    return a;
+}
+
+int main() {
+    int m = largest(10, 42);
+    float f = largest(1.5, 3.5);
+    if f != 3.5 {
+        return 1;
+    }
+    return m;
+}

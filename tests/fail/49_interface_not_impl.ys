@@ -1,0 +1,22 @@
+// expect_error: E0203
+interface Ordered {
+    bool less_than(Self other);
+}
+
+impl Ordered for int {
+    bool less_than(int other) {
+        return self < other;
+    }
+}
+
+T largest<T: Ordered>(T a, T b) {
+    if a.less_than(b) {
+        return b;
+    }
+    return a;
+}
+
+int main() {
+    bool r = largest(true, false);
+    return 0;
+}
