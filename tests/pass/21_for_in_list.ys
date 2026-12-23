@@ -1,0 +1,81 @@
+// expect_exit: 42
+struct Item {
+    int id;
+}
+
+int main() {
+    List<int> nums = List<int>.new();
+    nums.push(10);
+    nums.push(20);
+    nums.push(30);
+    int sum = 0;
+    for n in nums {
+        sum += n;
+    }
+    if sum != 60 {
+        return 1;
+    }
+
+    for mut n in nums {
+        n += 1;
+    }
+    if nums[0] != 11 || nums[1] != 21 || nums[2] != 31 {
+        return 2;
+    }
+
+    int total = 0;
+    for n in nums {
+        total += n;
+    }
+    if total != 63 {
+        return 3;
+    }
+
+    List<string> names = List<string>.new();
+    names.push("ab");
+    names.push("cde");
+    usize chars = 0;
+    for name in names {
+        chars += name.len();
+    }
+    if chars != 5 {
+        return 4;
+    }
+
+    List<Item> items = List<Item>.new();
+    Item a = { id: 40 };
+    Item b = { id: 1 };
+    items.push(take a);
+    items.push(take b);
+    for mut it in items {
+        it.id += 1;
+    }
+    int ids = 0;
+    for it in items {
+        ids += it.id;
+    }
+    if ids != 43 {
+        return 5;
+    }
+
+    Arena scratch = Arena.new(256);
+    List<int> near = List<int>.in(mut scratch);
+    near.push(1);
+    near.push(1);
+    for mut v in near {
+        v += 20;
+    }
+    int near_sum = 0;
+    for v in near {
+        near_sum += v;
+    }
+    scratch.free();
+    if near_sum != 42 {
+        return 6;
+    }
+
+    nums.free();
+    names.free();
+    items.free();
+    return near_sum;
+}

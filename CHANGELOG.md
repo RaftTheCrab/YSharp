@@ -30,8 +30,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - String methods (`len()` → `usize`, `is_empty()` → `bool`, `equals(string)` → `bool`) with runtime helpers `ys_string_len`, `ys_string_is_empty`, `ys_string_equals`.
   - Runtime foundations: `Arena` (`Arena.new(usize)`, `mut` methods `reset()` and `free()`) and generic `List<T>` (`List<T>.new()`, `List<T>.in(mut Arena)`, `push`, `pop() -> T?`, `get(usize) -> T?`, `set`, `len() -> usize`, `is_empty() -> bool`, `clear`, `free`), with move/copy rules and typed per-instantiation C wrappers (`E0302` for missing `mut`/`take`, `E0308` for mutating a `const` list, `E0203` for unknown methods).
   - `List<T>` indexing: `list[i]` reads and `list[i] = v` / `list[i] += v` writes with `usize` index checks (`E0201`), runtime bounds trap, and `const` list protection (`E0308`).
+  - `for item in list` (read-only, const binding) and `for mut item in list` (mutable element pointer) iteration over `List<T>`, with `E0201` for non-list iterables and `mut` in range loops, `E0302` for non-variable `for mut` targets, and `E0308` for `for mut` over a `const` list (`E0308` on assigning the read-only loop variable). Known limitation: mutating the list itself (e.g. `push`) inside a `for` loop is not rejected yet and may invalidate iteration state.
 - C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` arithmetic helpers, `ys_string`, `ys_str_eq`, string helper methods, print helpers, `ys_arena_t`/`ys_list_t` allocators and operations).
-- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (45 passing tests: 20 `tests/pass/`, 25 `tests/fail/`).
+- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (51 passing tests: 21 `tests/pass/`, 30 `tests/fail/`).
 
 ### Fixed
 - Synced plan documents: resolved license/versioning status in `Plan/11-risks-and-first-steps.md`, added `access`/`fail`/`test` to keywords in `Plan/13-v1-language-spec.md`, and aligned allocation wording in `Plan/01-goal-and-principles.md`.

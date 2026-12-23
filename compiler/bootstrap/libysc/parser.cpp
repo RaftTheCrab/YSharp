@@ -402,14 +402,18 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
 
     if (match(TokenKind::KwFor)) {
         auto s = std::make_unique<Stmt>();
-        s->kind = Stmt::Kind::ForRange;
         s->span = tokens_[pos_ - 1].span;
+        if (match(TokenKind::KwMut)) s->is_mut = true;
         const Token& var = expect(TokenKind::Ident, "loop variable");
         s->name = std::string(var.text);
         expect(TokenKind::KwIn, "'in'");
         s->expr = parse_expr();
-        expect(TokenKind::DotDot, "'..'");
-        s->end_expr = parse_expr();
+        if (match(TokenKind::DotDot)) {
+            s->kind = Stmt::Kind::ForRange;
+            s->end_expr = parse_expr();
+        } else {
+            s->kind = Stmt::Kind::ForIn;
+        }
         s->body = parse_block();
         return s;
     }

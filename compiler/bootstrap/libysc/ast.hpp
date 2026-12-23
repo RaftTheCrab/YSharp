@@ -80,11 +80,12 @@ struct MatchArm {
 };
 
 struct Stmt {
-    enum class Kind { VarDecl, Assign, If, While, ForRange, Match, Return, Fail, Break, Continue, ExprStmt, Unsafe, DerefAssign };
+    enum class Kind { VarDecl, Assign, If, While, ForRange, ForIn, Match, Return, Fail, Break, Continue, ExprStmt, Unsafe, DerefAssign };
 
     Kind kind;
     SourceSpan span;
     bool is_const = false;
+    bool is_mut = false;
     std::string type;
     int64_t array_len = -1;     // >= 0 for fixed array T[N] decl or index assign, -2 for List<T> index assign
     std::string list_type;      // target List<T> type for List<T> index assignment

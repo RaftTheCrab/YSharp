@@ -1,0 +1,7 @@
+// expect_error: E0201
+int main() {
+    for x in 5 {
+        println(x);
+    }
+    return 0;
+}

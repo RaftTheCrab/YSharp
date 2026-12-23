@@ -664,6 +664,46 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             emit_indent(body, depth);
             body << "}\n";
             break;
+        case Stmt::Kind::ForIn: {
+            std::string ct = map_type(list_elem(s.list_type));
+            std::string slug = type_slug(s.list_type);
+            std::string loc = "\"" + escape_line_path(s.span.file) + "\", " + std::to_string(s.span.line);
+            std::string ltmp = "_ys_l" + std::to_string(ctx.tmp_counter++);
+            std::string itmp = "_ys_i" + std::to_string(ctx.tmp_counter++);
+            body << "{\n";
+            if (s.is_mut) {
+                bool was_mut = ctx.mut_params.count(s.name) > 0;
+                emit_indent(body, depth + 1);
+                body << "ys_list_t* " << ltmp << " = ";
+                if (ctx.mut_params.count(s.expr->name)) body << s.expr->name;
+                else body << "&(" << s.expr->name << ")";
+                body << ";\n";
+                emit_indent(body, depth + 1);
+                body << "for (size_t " << itmp << " = 0; " << itmp << " < " << ltmp << "->len; ++" << itmp << ") {\n";
+                emit_indent(body, depth + 2);
+                body << ct << "* " << s.name << " = ys_" << slug << "_at(" << ltmp << ", " << itmp << ", " << loc << ");\n";
+                ctx.mut_params.insert(s.name);
+                for (const auto& child : s.body) emit_stmt(body, *child, depth + 2, ctx);
+                if (!was_mut) ctx.mut_params.erase(s.name);
+                emit_indent(body, depth + 1);
+                body << "}\n";
+            } else {
+                emit_indent(body, depth + 1);
+                body << "ys_list_t " << ltmp << " = ";
+                emit_expr(body, *s.expr, ctx);
+                body << ";\n";
+                emit_indent(body, depth + 1);
+                body << "for (size_t " << itmp << " = 0; " << itmp << " < ys_list_len(&" << ltmp << "); ++" << itmp << ") {\n";
+                emit_indent(body, depth + 2);
+                body << "const " << ct << " " << s.name << " = *ys_" << slug << "_get_ptr(&" << ltmp << ", " << itmp << ", " << loc << ");\n";
+                for (const auto& child : s.body) emit_stmt(body, *child, depth + 2, ctx);
+                emit_indent(body, depth + 1);
+                body << "}\n";
+            }
+            emit_indent(body, depth);
+            body << "}\n";
+            break;
+        }
         case Stmt::Kind::Return:
             if (!s.expr && is_res(ctx.current_ret)) {
                 body << "return (" << map_type(ctx.current_ret) << "){ .is_ok = true };\n";

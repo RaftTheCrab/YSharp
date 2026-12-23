@@ -596,6 +596,9 @@ private:
                 break;
             }
             case Stmt::Kind::ForRange: {
+                if (s.is_mut) {
+                    diags_.error("E0201", s.span, "'mut' is not allowed in a range loop");
+                }
                 std::string st = check_expr(*s.expr, "int");
                 std::string et = check_expr(*s.end_expr, "int");
                 if (!st.empty() && st != "int") {
@@ -607,6 +610,34 @@ private:
                 std::vector<Scope> before = scopes_;
                 push_scope();
                 declare(s.name, {"int", true, InitState::Init});
+                for (auto& child : s.body) check_stmt(*child);
+                pop_scope();
+                merge_scopes(before, scopes_);
+                break;
+            }
+            case Stmt::Kind::ForIn: {
+                std::string lt = check_expr(*s.expr, "");
+                if (!lt.empty() && !is_list_type(lt)) {
+                    diags_.error("E0201", s.expr->span,
+                                 "'for ... in' expects a List<T>, got '" + lt + "'");
+                    lt.clear();
+                }
+                if (s.is_mut) {
+                    if (s.expr->kind != Expr::Kind::Var) {
+                        diags_.error("E0302", s.expr->span,
+                                     "'for mut' expects a mutable variable to iterate over");
+                    } else if (VarInfo* v = lookup(s.expr->name); v && v->is_const) {
+                        diags_.error("E0308", s.expr->span,
+                                     "cannot iterate mutably over const variable '" + s.expr->name + "'");
+                    }
+                }
+                s.list_type = lt;
+                std::string elem = lt.empty() ? "" : list_elem(lt);
+                std::vector<Scope> before = scopes_;
+                push_scope();
+                if (!elem.empty()) {
+                    declare(s.name, {elem, !s.is_mut, InitState::Init});
+                }
                 for (auto& child : s.body) check_stmt(*child);
                 pop_scope();
                 merge_scopes(before, scopes_);
