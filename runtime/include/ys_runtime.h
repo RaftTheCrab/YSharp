@@ -245,3 +245,87 @@ static inline void ys_list_free(ys_list_t* l) {
     l->len = 0;
     l->cap = 0;
 }
+
+// Task<T> thread helper (Win32 on Windows, pthread on POSIX).
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifdef near
+#undef near
+#endif
+#ifdef far
+#undef far
+#endif
+typedef struct ys_task {
+    HANDLE handle;
+    void* state;
+} ys_task_t;
+typedef struct ys_win32_pair {
+    void (*fn)(void*);
+    void* ctx;
+} ys_win32_pair_t;
+static inline DWORD WINAPI ys_win32_trampoline(LPVOID arg) {
+    ys_win32_pair_t* p = (ys_win32_pair_t*)arg;
+    void (*fn)(void*) = p->fn;
+    void* ctx = p->ctx;
+    free(p);
+    fn(ctx);
+    return 0;
+}
+static inline ys_task_t ys_task_spawn(void (*fn)(void*), void* ctx) {
+    ys_win32_pair_t* p = (ys_win32_pair_t*)ys_alloc(sizeof(ys_win32_pair_t));
+    p->fn = fn;
+    p->ctx = ctx;
+    HANDLE h = CreateThread(NULL, 0, ys_win32_trampoline, p, 0, NULL);
+    if (!h) ys_panic("failed to spawn thread", NULL, 0);
+    ys_task_t t = { h, ctx };
+    return t;
+}
+static inline void* ys_task_join(ys_task_t* t) {
+    if (t->handle) {
+        WaitForSingleObject(t->handle, INFINITE);
+        CloseHandle(t->handle);
+        t->handle = NULL;
+    }
+    return t->state;
+}
+#else
+#include <pthread.h>
+typedef struct ys_task {
+    pthread_t handle;
+    bool joined;
+    void* state;
+} ys_task_t;
+typedef struct ys_pthread_pair {
+    void (*fn)(void*);
+    void* ctx;
+} ys_pthread_pair_t;
+static inline void* ys_pthread_trampoline(void* arg) {
+    ys_pthread_pair_t* p = (ys_pthread_pair_t*)arg;
+    void (*fn)(void*) = p->fn;
+    void* ctx = p->ctx;
+    free(p);
+    fn(ctx);
+    return NULL;
+}
+static inline ys_task_t ys_task_spawn(void (*fn)(void*), void* ctx) {
+    ys_pthread_pair_t* p = (ys_pthread_pair_t*)ys_alloc(sizeof(ys_pthread_pair_t));
+    p->fn = fn;
+    p->ctx = ctx;
+    pthread_t h;
+    if (pthread_create(&h, NULL, ys_pthread_trampoline, p) != 0) {
+        ys_panic("failed to spawn thread", NULL, 0);
+    }
+    ys_task_t t = { h, false, ctx };
+    return t;
+}
+static inline void* ys_task_join(ys_task_t* t) {
+    if (!t->joined) {
+        pthread_join(t->handle, NULL);
+        t->joined = true;
+    }
+    return t->state;
+}
+#endif

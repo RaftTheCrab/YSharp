@@ -16,9 +16,9 @@ Total: about 16-26 months to a usable alpha.
 
 # Current status (23 December 2026)
 - **Phase 0 (Design):** Drafted (`Plan/00`–`Plan/23`).
-- **Phase 1–2 (Core language in `ysc`):** Largely implemented in `compiler/bootstrap/` (C++20 → C17) with 71/71 tests passing (27 `tests/pass/`, 44 `tests/fail/`).
-  - Done: core numeric/bool/string/void types, float `%` (`fmodf`/`fmod`), casts, `const` locals/globals, functions, control flow, `struct`/`enum`/`match`, user-defined generic structs & functions (monomorphization + inference), fixed arrays, optionals, results (`! E`, `try`, `fail`, `else`), ownership move/borrow checks, `ptr<T>` + `unsafe` (`E0501`), bootstrap `import c` (`E0502`), Y# modules (`import`, `pub`, `E0601`–`E0603`), `impl` methods & associated functions, string methods, `Arena`, `List<T>` with bounds-checked indexing, `for x in list` / `for mut x in list` (with active-loop borrow/mutation rejection via `E0303`), `Arena`/list borrow-duration tracking (`E0303`), automatic scope-exit cleanup, and CLI `--help`.
-  - Remaining in Phase 2–3: generic `interface` constraints, full C header preprocessing (`cl /EP`), `Task<T>`/`Channel<T>` (`E0305`), general escaping borrows (`E0306`), and tooling (formatter, LSP, error catalog).
+- **Phase 1–2 (Core language in `ysc`):** Largely implemented in `compiler/bootstrap/` (C++20 → C17) with 75/75 tests passing (28 `tests/pass/`, 47 `tests/fail/`).
+  - Done: core numeric/bool/string/void types, float `%` (`fmodf`/`fmod`), casts, `const` locals/globals, functions, control flow, `struct`/`enum`/`match`, user-defined generic structs & functions (monomorphization + inference), fixed arrays, optionals, results (`! E`, `try`, `fail`, `else`), ownership move/borrow checks, escaping local address check (`E0306`), `spawn`/`Task<T>` with `Send` check (`E0305`), `ptr<T>` + `unsafe` (`E0501`), bootstrap `import c` (`E0502`, inline fns, `typedef`, numeric `#define`), Y# modules (`import`, `pub`, `E0601`–`E0603`), `impl` methods & associated functions, string methods, `Arena`, `List<T>` with bounds-checked indexing, `for x in list` / `for mut x in list` (with active-loop borrow/mutation rejection via `E0303`), `Arena`/list borrow-duration tracking (`E0303`), automatic scope-exit cleanup, and CLI `--help`.
+  - Remaining in Phase 2–3 & 7: generic `interface` constraints, full C header preprocessing (`cl /EP`), `Channel<T>`, and tooling (error catalog, `ysharp` wrapper, formatter, LSP).
 
 # Versions
 - **v1:** main features on Windows and Android.

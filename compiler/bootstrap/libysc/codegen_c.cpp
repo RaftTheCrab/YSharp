@@ -48,11 +48,20 @@ static std::string list_elem(const std::string& t) {
     return t.substr(5, t.size() - 6);
 }
 
+static bool is_task_type(const std::string& t) {
+    return t.size() > 6 && t.compare(0, 5, "Task<") == 0 && t.back() == '>';
+}
+
+static std::string task_inner(const std::string& t) {
+    return t.substr(5, t.size() - 6);
+}
+
 static std::string type_slug(const std::string& t) {
     if (is_res(t)) return "res_" + type_slug(res_ok(t)) + "_" + type_slug(res_err(t));
     if (!t.empty() && t.back() == '?') return "opt_" + type_slug(t.substr(0, t.size() - 1));
     if (is_ptr_type(t)) return "ptr_" + type_slug(ptr_inner(t));
     if (is_list_type(t)) return "List_" + type_slug(list_elem(t));
+    if (is_task_type(t)) return "Task_" + type_slug(task_inner(t));
     return t;
 }
 
@@ -61,6 +70,7 @@ static std::string map_type(const std::string& t) {
     if (!t.empty() && t.back() == '?') return "ys_opt_" + type_slug(t.substr(0, t.size() - 1));
     if (is_ptr_type(t)) return map_type(ptr_inner(t)) + "*";
     if (is_list_type(t)) return "ys_list_t";
+    if (is_task_type(t)) return "ys_task_t";
     if (t == "Arena") return "ys_arena_t";
     if (t == "int" || t == "int32") return "int32_t";
     if (t == "int8") return "int8_t";
@@ -131,6 +141,8 @@ struct EmitCtx {
     int depth = 1;
     std::vector<std::vector<DropVar>> drop_scopes;
     std::vector<size_t> loop_scope_depths;
+    std::ostringstream* task_defs = nullptr;
+    const std::unordered_map<std::string, const FnDecl*>* fn_decls = nullptr;
 
     bool has_drop_vars() const {
         for (const auto& sc : drop_scopes) {
@@ -455,6 +467,52 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
                 out << ")";
             }
             break;
+        case Expr::Kind::Spawn: {
+            const Expr& call = *e.rhs;
+            std::string inner = task_inner(e.resolved_type);
+            int tid = ctx.tmp_counter++;
+            std::string ctx_name = "_ys_task_ctx_" + std::to_string(tid);
+            std::string run_name = "_ys_task_run_" + std::to_string(tid);
+            if (ctx.task_defs && ctx.fn_decls) {
+                auto fit = ctx.fn_decls->find(call.name);
+                *ctx.task_defs << "typedef struct " << ctx_name << " {\n";
+                if (inner != "void") {
+                    *ctx.task_defs << "    " << map_type(inner) << " result;\n";
+                }
+                if (fit != ctx.fn_decls->end()) {
+                    for (size_t i = 0; i < fit->second->params.size(); ++i) {
+                        *ctx.task_defs << "    " << map_type(fit->second->params[i].type)
+                                       << " a" << i << ";\n";
+                    }
+                }
+                *ctx.task_defs << "} " << ctx_name << ";\n";
+                *ctx.task_defs << "static void " << run_name << "(void* raw) {\n";
+                *ctx.task_defs << "    " << ctx_name << "* c = (" << ctx_name << "*)raw;\n";
+                *ctx.task_defs << "    ";
+                if (inner != "void") *ctx.task_defs << "c->result = ";
+                *ctx.task_defs << "ys_" << call.name << "(";
+                if (fit != ctx.fn_decls->end()) {
+                    for (size_t i = 0; i < fit->second->params.size(); ++i) {
+                        if (i > 0) *ctx.task_defs << ", ";
+                        *ctx.task_defs << "c->a" << i;
+                    }
+                }
+                *ctx.task_defs << ");\n}\n\n";
+            }
+            if (ctx.pre) {
+                std::string ptmp = "_ys_tp" + std::to_string(tid);
+                emit_indent(*ctx.pre, ctx.depth);
+                *ctx.pre << ctx_name << "* " << ptmp << " = (" << ctx_name << "*)ys_alloc(sizeof(" << ctx_name << "));\n";
+                for (size_t i = 0; i < call.args.size(); ++i) {
+                    emit_indent(*ctx.pre, ctx.depth);
+                    *ctx.pre << ptmp << "->a" << i << " = ";
+                    emit_expr(*ctx.pre, *call.args[i].value, ctx);
+                    *ctx.pre << ";\n";
+                }
+                out << "ys_task_spawn(" << run_name << ", " << ptmp << ")";
+            }
+            break;
+        }
         case Expr::Kind::AddrOf:
             out << "(&";
             emit_expr(out, *e.rhs, ctx);
@@ -486,6 +544,32 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
             break;
         }
         case Expr::Kind::MethodCall: {
+            if (is_task_type(e.resolved_type) && e.name == "wait") {
+                std::string inner = task_inner(e.resolved_type);
+                std::string ttmp = "_ys_tw" + std::to_string(ctx.tmp_counter++);
+                if (ctx.pre) {
+                    emit_indent(*ctx.pre, ctx.depth);
+                    *ctx.pre << "ys_task_t " << ttmp << " = ";
+                    emit_expr(*ctx.pre, *e.lhs, ctx);
+                    *ctx.pre << ";\n";
+                    if (inner == "void") {
+                        emit_indent(*ctx.pre, ctx.depth);
+                        *ctx.pre << "free(ys_task_join(&" << ttmp << "));\n";
+                        out << "(void)0";
+                    } else {
+                        std::string vtmp = "_ys_tv" + std::to_string(ctx.tmp_counter++);
+                        emit_indent(*ctx.pre, ctx.depth);
+                        *ctx.pre << map_type(inner) << "* " << ttmp << "_p = (" << map_type(inner)
+                                 << "*)ys_task_join(&" << ttmp << ");\n";
+                        emit_indent(*ctx.pre, ctx.depth);
+                        *ctx.pre << map_type(inner) << " " << vtmp << " = *" << ttmp << "_p;\n";
+                        emit_indent(*ctx.pre, ctx.depth);
+                        *ctx.pre << "free(" << ttmp << "_p);\n";
+                        out << vtmp;
+                    }
+                }
+                break;
+            }
             PassMode self_mode = static_cast<PassMode>(e.int_val);
             out << "ys_" << type_slug(e.resolved_type) << "_" << e.name << "(";
             if (self_mode == PassMode::Mut) {
@@ -1227,11 +1311,20 @@ std::string emit_c17(const Program& prog) {
     }
     if (!prog.impls.empty() || !prog.functions.empty()) out << "\n";
 
+    std::unordered_map<std::string, const FnDecl*> fn_map;
+    for (const auto& fn : prog.functions) {
+        if (!fn.type_params.empty()) continue;
+        fn_map[fn.name] = &fn;
+    }
+    std::ostringstream task_defs;
+    std::ostringstream body_out;
     for (const auto& imp : prog.impls) {
         for (const auto& m : imp.methods) {
             EmitCtx ctx;
             ctx.enums = &enum_map;
             ctx.current_ret = m.return_type;
+            ctx.task_defs = &task_defs;
+            ctx.fn_decls = &fn_map;
             ctx.drop_scopes.emplace_back();
             for (const auto& p : m.params) {
                 if (p.mode == PassMode::Mut) ctx.mut_params.insert(p.name);
@@ -1239,13 +1332,13 @@ std::string emit_c17(const Program& prog) {
                     ctx.drop_scopes.back().push_back({p.name, p.type});
                 }
             }
-            emit_fn_sig(out, m);
-            out << " {\n";
+            emit_fn_sig(body_out, m);
+            body_out << " {\n";
             for (const auto& stmt : m.body) {
-                emit_stmt(out, *stmt, 1, ctx);
+                emit_stmt(body_out, *stmt, 1, ctx);
             }
-            if (!block_always_exits(m.body)) emit_drops_from(out, ctx, 0, 1);
-            out << "}\n\n";
+            if (!block_always_exits(m.body)) emit_drops_from(body_out, ctx, 0, 1);
+            body_out << "}\n\n";
         }
     }
     for (const auto& fn : prog.functions) {
@@ -1253,6 +1346,8 @@ std::string emit_c17(const Program& prog) {
         EmitCtx ctx;
         ctx.enums = &enum_map;
         ctx.current_ret = fn.return_type;
+        ctx.task_defs = &task_defs;
+        ctx.fn_decls = &fn_map;
         ctx.drop_scopes.emplace_back();
         for (const auto& p : fn.params) {
             if (p.mode == PassMode::Mut) ctx.mut_params.insert(p.name);
@@ -1260,14 +1355,15 @@ std::string emit_c17(const Program& prog) {
                 ctx.drop_scopes.back().push_back({p.name, p.type});
             }
         }
-        emit_fn_sig(out, fn);
-        out << " {\n";
+        emit_fn_sig(body_out, fn);
+        body_out << " {\n";
         for (const auto& stmt : fn.body) {
-            emit_stmt(out, *stmt, 1, ctx);
+            emit_stmt(body_out, *stmt, 1, ctx);
         }
-        if (!block_always_exits(fn.body)) emit_drops_from(out, ctx, 0, 1);
-        out << "}\n\n";
+        if (!block_always_exits(fn.body)) emit_drops_from(body_out, ctx, 0, 1);
+        body_out << "}\n\n";
     }
+    out << task_defs.str() << body_out.str();
     return out.str();
 }
 

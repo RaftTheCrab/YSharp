@@ -937,6 +937,16 @@ std::unique_ptr<Expr> Parser::parse_primary() {
         e->rhs = std::move(operand);
         return e;
     }
+    if (t.kind == TokenKind::KwSpawn) {
+        advance();
+        auto operand = parse_postfix();
+        if (!operand) return nullptr;
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::Spawn;
+        e->span = t.span;
+        e->rhs = std::move(operand);
+        return e;
+    }
     if (t.kind == TokenKind::KwTry) {
         advance();
         auto operand = parse_postfix();

@@ -24,6 +24,7 @@ enum class TokenKind {
     KwMut,
     KwTake,
     KwReturn,
+    KwSpawn,
     KwFail,
     KwUnsafe,
     KwPtr,

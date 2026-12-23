@@ -1,0 +1,10 @@
+// expect_error: E0305
+int use_arena(Arena a) {
+    return 0;
+}
+
+int main() {
+    Arena a = Arena.new(64);
+    Task<int> t = spawn use_arena(a);
+    return t.wait();
+}

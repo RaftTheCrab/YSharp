@@ -1,0 +1,12 @@
+// expect_exit: 42
+int add_pair(int a, int b) {
+    return a + b;
+}
+
+int main() {
+    Task<int> t1 = spawn add_pair(10, 11);
+    Task<int> t2 = spawn add_pair(9, 12);
+    int r1 = t1.wait();
+    int r2 = t2.wait();
+    return r1 + r2;
+}

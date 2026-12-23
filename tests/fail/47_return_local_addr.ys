@@ -1,0 +1,10 @@
+// expect_error: E0306
+ptr<int> bad_ptr() {
+    int x = 42;
+    return &x;
+}
+
+int main() {
+    ptr<int> p = bad_ptr();
+    return 0;
+}

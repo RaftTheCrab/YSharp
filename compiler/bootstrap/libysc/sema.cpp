@@ -72,6 +72,18 @@ static std::string list_elem(const std::string& type) {
     return is_list_type(type) ? type.substr(5, type.size() - 6) : type;
 }
 
+static bool is_task_type(const std::string& type) {
+    return type.size() > 6 && type.compare(0, 5, "Task<") == 0 && type.back() == '>';
+}
+
+static std::string task_inner(const std::string& type) {
+    return is_task_type(type) ? type.substr(5, type.size() - 6) : type;
+}
+
+static bool is_handle_type(const std::string& type) {
+    return type.size() > 8 && type.compare(0, 7, "Handle<") == 0 && type.back() == '>';
+}
+
 static bool is_signed_int(const std::string& t) {
     return t == "int" || t == "int8" || t == "int16" || t == "int32" || t == "int64";
 }
@@ -97,6 +109,7 @@ static std::string canon_type(const std::string& t) {
     if (is_opt(t)) return canon_type(opt_inner(t)) + "?";
     if (is_ptr_type(t)) return "ptr<" + canon_type(ptr_inner(t)) + ">";
     if (is_list_type(t)) return "List<" + canon_type(list_elem(t)) + ">";
+    if (is_task_type(t)) return "Task<" + canon_type(task_inner(t)) + ">";
     if (t == "int32") return "int";
     if (t == "float32") return "float";
     if (t == "str") return "string";
@@ -597,10 +610,38 @@ private:
         return eit != enums_.end() && eit->second->is_copy;
     }
 
+    bool is_send_type(const std::string& type) const {
+        if (is_ptr_type(type) || is_handle_type(type) || type == "Arena") return false;
+        if (is_task_type(type)) return is_send_type(task_inner(type));
+        if (is_result(type)) return is_send_type(result_ok(type)) && is_send_type(result_err(type));
+        if (is_opt(type)) return is_send_type(opt_inner(type));
+        if (is_list_type(type)) return is_send_type(list_elem(type));
+        if (is_numeric_type(type) || type == "bool" || type == "void" ||
+            type == "string" || type == "str") return true;
+        auto sit = structs_.find(type);
+        if (sit != structs_.end()) {
+            for (const auto& f : sit->second->fields) {
+                if (!is_send_type(f.type)) return false;
+            }
+            return true;
+        }
+        auto eit = enums_.find(type);
+        if (eit != enums_.end()) {
+            for (const auto& v : eit->second->variants) {
+                for (const auto& pt : v.payload_types) {
+                    if (!is_send_type(pt)) return false;
+                }
+            }
+            return true;
+        }
+        return true;
+    }
+
     bool is_known_type(const std::string& type) const {
         if (is_result(type)) return is_known_type(result_ok(type)) && is_known_type(result_err(type));
         if (is_opt(type)) return is_known_type(opt_inner(type));
         if (is_ptr_type(type)) return is_known_type(ptr_inner(type));
+        if (is_task_type(type)) return is_known_type(task_inner(type));
         if (is_list_type(type)) {
             std::string elem = list_elem(type);
             return elem != "void" && is_known_type(elem);
@@ -1240,6 +1281,14 @@ private:
                 }
                 std::string et = check_expr(*s.expr, current_ret_);
                 check_assignable(*s.expr, et, current_ret_, s.span, "return type mismatch");
+                if (s.expr->kind == Expr::Kind::AddrOf && s.expr->rhs) {
+                    std::string root = root_place(*s.expr->rhs);
+                    if (!root.empty() && lookup(root)) {
+                        diags_.error("E0306", s.expr->span,
+                                     "cannot return address of local variable '" + root +
+                                     "' (rule S6)");
+                    }
+                }
                 if (is_list_type(current_ret_) && s.expr->kind == Expr::Kind::Var) {
                     if (VarInfo* rv = lookup(s.expr->name); rv && !rv->backing_arena.empty()) {
                         diags_.error("E0303", s.expr->span,
@@ -1619,6 +1668,32 @@ private:
                 }
                 e.resolved_type = lt;
                 return lt;
+            }
+            case Expr::Kind::Spawn: {
+                if (!e.rhs || e.rhs->kind != Expr::Kind::Call) {
+                    diags_.error("E0201", e.span, "'spawn' expects a function call");
+                    return "";
+                }
+                std::string ret = check_expr(*e.rhs, "");
+                if (!ret.empty() && !is_send_type(ret)) {
+                    diags_.error("E0305", e.span,
+                                 "cannot return non-Send type '" + ret +
+                                 "' from 'spawn' (rule S11)");
+                }
+                for (const auto& arg : e.rhs->args) {
+                    std::string at = arg.value->resolved_type;
+                    if (at.empty() && arg.value->kind == Expr::Kind::Var) {
+                        if (VarInfo* v = lookup(arg.value->name)) at = v->type;
+                    }
+                    if (!at.empty() && !is_send_type(at)) {
+                        diags_.error("E0305", arg.span,
+                                     "cannot pass non-Send type '" + at +
+                                     "' to 'spawn' (rule S11)");
+                    }
+                }
+                std::string tt = "Task<" + (ret.empty() ? "void" : ret) + ">";
+                e.resolved_type = tt;
+                return tt;
             }
             case Expr::Kind::AddrOf: {
                 const Expr* place = e.rhs.get();
@@ -2190,6 +2265,22 @@ private:
                 return "void";
             }
             diags_.error("E0203", e.span, "type 'Arena' has no method '" + e.name + "'");
+            return "";
+        }
+        if (is_task_type(recv_type)) {
+            if (e.name == "wait") {
+                if (!e.args.empty()) {
+                    diags_.error("E0203", e.span, recv_type + ".wait() takes no arguments");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                }
+                if (e.lhs && e.lhs->kind == Expr::Kind::Var) {
+                    if (VarInfo* v = lookup(e.lhs->name)) v->state = InitState::Moved;
+                }
+                e.resolved_type = recv_type;
+                e.int_val = static_cast<int64_t>(PassMode::Take);
+                return task_inner(recv_type);
+            }
+            diags_.error("E0203", e.span, "type '" + recv_type + "' has no method '" + e.name + "'");
             return "";
         }
         if (is_list_type(recv_type)) return check_list_method(e, recv_type);

@@ -1,0 +1,11 @@
+// expect_error: E0305
+int use_ptr(ptr<int> p) {
+    return 0;
+}
+
+int main() {
+    int x = 1;
+    ptr<int> p = &x;
+    Task<int> t = spawn use_ptr(p);
+    return t.wait();
+}

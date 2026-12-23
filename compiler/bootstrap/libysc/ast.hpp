@@ -47,6 +47,7 @@ struct Expr {
         NoneLit,
         OptElse,
         Try,
+        Spawn,
         AddrOf,
         Deref,
         AssocCall,
