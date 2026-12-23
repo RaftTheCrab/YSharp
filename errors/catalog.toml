@@ -1,0 +1,164 @@
+# Y# (YSharp) Error Code Catalog
+# Single source of truth for `ysharp explain` and catalog validation.
+
+[E0101]
+title = "unexpected character"
+category = "lexer"
+message = "The lexer encountered a character that is not valid in Y# source."
+fix = "Remove or replace the invalid character."
+
+[E0102]
+title = "unterminated string literal"
+category = "lexer"
+message = "A string literal started with '\"' without a matching closing quote."
+fix = "Close the string literal with '\"' before the end of the line."
+
+[E0103]
+title = "missing expected token"
+category = "parser"
+message = "The parser expected a specific punctuation token or keyword (such as ';', ')', '}', or '->')."
+fix = "Insert the missing token at the reported location."
+
+[E0104]
+title = "unexpected declaration or import syntax"
+category = "parser"
+message = "Top-level syntax could not be parsed as a valid declaration or import."
+fix = "Check that top-level items are struct, enum, impl, const, import, or function declarations."
+
+[E0106]
+title = "expected expression"
+category = "parser"
+message = "An expression was expected here, but the parser found an unexpected token."
+fix = "Provide a valid expression (literal, variable, call, or parenthesized expression)."
+
+[E0107]
+title = "invalid literal or numeric syntax"
+category = "parser"
+message = "A numeric or literal token could not be parsed cleanly."
+fix = "Fix the literal format or value range."
+
+[E0201]
+title = "type mismatch"
+category = "types"
+message = "An expression's type does not match what the operation, variable, argument, or return expects."
+fix = "Cast explicitly (for example, `float(x)` or `int64(x)`), or adjust the declared type."
+
+[E0202]
+title = "unchecked optional or fallible result"
+rule = "S9"
+category = "types"
+message = "A `T?` or `T ! E` value cannot be used as `T` without handling `none` or error."
+fix = "Handle it with `expr else fallback`, `if opt |val|`, or `try expr` inside a fallible function."
+
+[E0203]
+title = "unknown symbol, member, or wrong arity"
+category = "types"
+message = "Referenced type, function, variable, field, method, or argument count does not exist or match."
+fix = "Check spelling, imports, and argument count."
+
+[E0204]
+title = "non-copy field in copy struct"
+category = "types"
+message = "A `copy struct` (or generic `copy struct` instantiation) contains a move-only field such as `string` or `List<T>`."
+fix = "Remove `copy` from the struct declaration, or use only copy-type fields."
+
+[E0301]
+title = "use of moved value"
+rule = "S2/S4"
+category = "ownership"
+message = "A value of a move type has already been moved by assignment, `take`, or return."
+fix = "Borrow the value instead of passing `take`, or avoid using the old binding after moving it."
+
+[E0302]
+title = "call-site transfer mode mismatch"
+rule = "S3"
+category = "ownership"
+message = "A call site did not match the callee's `borrow`, `mut`, or `take` parameter mode, or called a `mut` method on a non-place."
+fix = "Write `mut` or `take` at the call site to match the function signature."
+
+[E0303]
+title = "overlapping borrow or invalidated reference"
+rule = "S5"
+category = "ownership"
+message = "A root place has conflicting borrows (for example, `mut` + read, mutation during an active `for` loop, or using an arena-backed list after `reset`/`free`)."
+fix = "Separate conflicting borrows, finish iterating before mutating, or stop using the list after resetting its arena."
+
+[E0304]
+title = "use of uninitialized variable"
+rule = "S1"
+category = "ownership"
+message = "A local variable or const global is read before being initialized."
+fix = "Assign a value before reading it (or use `T?`, which defaults to `none`)."
+
+[E0305]
+title = "non-Send type passed across spawn"
+rule = "S11"
+category = "concurrency"
+message = "`ptr<T>`, `Arena`, `Handle<T>`, and aggregates containing them cannot cross `spawn` thread boundaries."
+fix = "Pass owned `Send` data (primitives, `string`, `List<Send>`, or `Send` structs/enums)."
+
+[E0306]
+title = "escaping borrow or local address"
+rule = "S6"
+category = "ownership"
+message = "Returning the address of a local variable would create a dangling pointer after the stack frame exits."
+fix = "Return the value by ownership instead of returning `&local`."
+
+[E0307]
+title = "mutable global variable"
+rule = "S7"
+category = "ownership"
+message = "Top-level variables must be `const` to avoid hidden global mutable state."
+fix = "Declare the top-level binding as `const`, or move mutable state into a local variable."
+
+[E0308]
+title = "cannot mutate const binding"
+category = "ownership"
+message = "Attempted to reassign a `const` variable, mutate a `const` list/element, take the address of a `const`, or call a `mut` method on a `const` receiver."
+fix = "Remove `const` if mutation is intended, or use a read-only operation."
+
+[E0401]
+title = "non-exhaustive match"
+rule = "S10"
+category = "control_flow"
+message = "A `match` statement does not cover every variant of the enum."
+fix = "Add arms for the missing variants or add a wildcard `_` arm."
+
+[E0402]
+title = "static array index out of bounds"
+rule = "S8"
+category = "control_flow"
+message = "A constant array index is negative or >= the fixed array length."
+fix = "Use an index in `0..len-1`."
+
+[E0501]
+title = "pointer operation outside unsafe"
+rule = "S12"
+category = "unsafe"
+message = "Dereferencing, indexing, or casting `ptr<T>` requires an enclosing `unsafe { ... }` block."
+fix = "Wrap the raw pointer operation inside `unsafe { ... }`."
+
+[E0502]
+title = "C function call outside unsafe"
+rule = "S12"
+category = "unsafe"
+message = "Calling an imported C function requires an enclosing `unsafe { ... }` block."
+fix = "Wrap the C call inside `unsafe { ... }`."
+
+[E0601]
+title = "circular module import"
+category = "modules"
+message = "Module imports must form a directed acyclic graph (DAG); a cycle was detected."
+fix = "Break the import cycle by moving shared declarations into a third module."
+
+[E0602]
+title = "private module member"
+category = "modules"
+message = "Top-level declarations are private to their module unless marked `pub`."
+fix = "Prefix the declaration with `pub` in the defining module."
+
+[E0603]
+title = "module not found"
+category = "modules"
+message = "The imported `.ys` module file could not be found relative to the importing file."
+fix = "Verify the module path spelling and ensure the `.ys` file exists."
