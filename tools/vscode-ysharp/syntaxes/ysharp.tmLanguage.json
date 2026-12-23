@@ -1,0 +1,78 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Y#",
+  "scopeName": "source.ysharp",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#numbers" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.ysharp",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.ysharp",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.ysharp",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.ysharp",
+          "match": "\\b(if|else|while|for|in|match|return|fail|try|break|continue|spawn)\\b"
+        },
+        {
+          "name": "keyword.declaration.ysharp",
+          "match": "\\b(const|copy|struct|enum|interface|impl|import|pub|as|mut|take|unsafe|ptr)\\b"
+        },
+        {
+          "name": "constant.language.ysharp",
+          "match": "\\b(true|false|none)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.ysharp",
+          "match": "\\b(int|int8|int16|int32|int64|uint8|uint16|uint32|uint64|usize|float|float32|float64|bool|string|str|void)\\b"
+        },
+        {
+          "name": "support.type.builtin.ysharp",
+          "match": "\\b(Arena|List|Task|Channel|Handle|Self)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.ysharp",
+          "match": "\\b[0-9][0-9_]*(\\.[0-9][0-9_]*)?\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.ysharp",
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\()"
+        }
+      ]
+    }
+  }
+}
