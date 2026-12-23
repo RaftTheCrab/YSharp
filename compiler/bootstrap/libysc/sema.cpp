@@ -1,6 +1,7 @@
 #include "sema.hpp"
 
 #include <cctype>
+#include <deque>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -244,6 +245,153 @@ static void parse_c_header_protos(const std::string& src, const std::string& ali
     }
 }
 
+static bool split_generic(const std::string& t, std::string& base,
+                          std::vector<std::string>& args) {
+    size_t lt = t.find('<');
+    if (lt == std::string::npos || t.back() != '>') return false;
+    base = t.substr(0, lt);
+    args.clear();
+    int depth = 0;
+    size_t start = lt + 1;
+    for (size_t i = lt + 1; i < t.size() - 1; ++i) {
+        if (t[i] == '<') ++depth;
+        else if (t[i] == '>') --depth;
+        else if (t[i] == ',' && depth == 0) {
+            args.push_back(t.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    args.push_back(t.substr(start, t.size() - 1 - start));
+    return true;
+}
+
+static std::string mangle_type_slug(const std::string& t) {
+    std::string out;
+    for (char c : t) {
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') out += c;
+        else if (c == '?') out += "_opt";
+        else if (c == '!') out += "_res_";
+        else out += '_';
+    }
+    return out;
+}
+
+static std::string mangle_generic(const std::string& base, const std::vector<std::string>& args) {
+    std::string out = base + "__";
+    for (size_t i = 0; i < args.size(); ++i) {
+        if (i > 0) out += "_";
+        out += mangle_type_slug(args[i]);
+    }
+    return out;
+}
+
+static std::string subst_type(const std::string& t,
+                              const std::unordered_map<std::string, std::string>& map) {
+    if (is_result(t)) return subst_type(result_ok(t), map) + "!" + subst_type(result_err(t), map);
+    if (is_opt(t)) return subst_type(opt_inner(t), map) + "?";
+    std::string base;
+    std::vector<std::string> args;
+    if (split_generic(t, base, args)) {
+        std::string out = base + "<";
+        for (size_t i = 0; i < args.size(); ++i) {
+            if (i > 0) out += ",";
+            out += subst_type(args[i], map);
+        }
+        return out + ">";
+    }
+    auto it = map.find(t);
+    return it != map.end() ? it->second : t;
+}
+
+static bool unify_type(const std::string& pat, const std::string& actual,
+                       const std::unordered_set<std::string>& tparams,
+                       std::unordered_map<std::string, std::string>& inferred) {
+    if (actual.empty()) return false;
+    if (tparams.count(pat)) {
+        auto it = inferred.find(pat);
+        if (it != inferred.end()) return same_type(it->second, actual);
+        inferred[pat] = canon_type(actual);
+        return true;
+    }
+    if (is_opt(pat) && is_opt(actual)) {
+        return unify_type(opt_inner(pat), opt_inner(actual), tparams, inferred);
+    }
+    std::string pb, ab;
+    std::vector<std::string> pa, aa;
+    if (split_generic(pat, pb, pa) && split_generic(actual, ab, aa) &&
+        pb == ab && pa.size() == aa.size()) {
+        for (size_t i = 0; i < pa.size(); ++i) {
+            if (!unify_type(pa[i], aa[i], tparams, inferred)) return false;
+        }
+        return true;
+    }
+    return same_type(pat, actual);
+}
+
+static std::unique_ptr<Expr> clone_expr(const Expr& e,
+                                        const std::unordered_map<std::string, std::string>& map) {
+    auto out = std::make_unique<Expr>();
+    out->kind = e.kind;
+    out->span = e.span;
+    out->int_val = e.int_val;
+    out->raw_lit = e.raw_lit;
+    out->op = e.op;
+    out->name = e.name;
+    out->variant = e.variant;
+    out->err_binding = e.err_binding;
+    out->resolved_type = e.resolved_type.empty() ? "" : subst_type(e.resolved_type, map);
+    out->wrap_opt_type = e.wrap_opt_type.empty() ? "" : subst_type(e.wrap_opt_type, map);
+    out->wrap_res_type = e.wrap_res_type.empty() ? "" : subst_type(e.wrap_res_type, map);
+    if (e.kind == Expr::Kind::EnumInit && (e.name == "List" || e.name.find('<') != std::string::npos)) {
+        out->name = subst_type(e.name, map);
+    }
+    if (e.lhs) out->lhs = clone_expr(*e.lhs, map);
+    if (e.rhs) out->rhs = clone_expr(*e.rhs, map);
+    for (const auto& a : e.args) {
+        out->args.push_back({a.mode, a.span, clone_expr(*a.value, map)});
+    }
+    for (const auto& f : e.fields) {
+        out->fields.push_back({f.name, f.span, clone_expr(*f.value, map)});
+    }
+    for (const auto& el : e.elems) {
+        out->elems.push_back(clone_expr(*el, map));
+    }
+    return out;
+}
+
+static std::unique_ptr<Stmt> clone_stmt(const Stmt& s,
+                                        const std::unordered_map<std::string, std::string>& map) {
+    auto out = std::make_unique<Stmt>();
+    out->kind = s.kind;
+    out->span = s.span;
+    out->is_const = s.is_const;
+    out->is_mut = s.is_mut;
+    out->type = s.type.empty() ? "" : subst_type(s.type, map);
+    out->name = s.name;
+    out->field = s.field;
+    out->op = s.op;
+    out->array_len = s.array_len;
+    out->list_type = s.list_type.empty() ? "" : subst_type(s.list_type, map);
+    out->unwrap_binding = s.unwrap_binding;
+    out->unwrap_type = s.unwrap_type.empty() ? "" : subst_type(s.unwrap_type, map);
+    if (s.expr) out->expr = clone_expr(*s.expr, map);
+    if (s.end_expr) out->end_expr = clone_expr(*s.end_expr, map);
+    if (s.index_expr) out->index_expr = clone_expr(*s.index_expr, map);
+    if (s.value) out->value = clone_expr(*s.value, map);
+    for (const auto& b : s.body) out->body.push_back(clone_stmt(*b, map));
+    for (const auto& b : s.else_body) out->else_body.push_back(clone_stmt(*b, map));
+    for (const auto& arm : s.arms) {
+        MatchArm na;
+        na.is_wildcard = arm.is_wildcard;
+        na.variant = arm.variant;
+        na.bindings = arm.bindings;
+        na.span = arm.span;
+        for (const auto& b : arm.body) na.body.push_back(clone_stmt(*b, map));
+        out->arms.push_back(std::move(na));
+    }
+    return out;
+}
+
 class Checker {
 public:
     Checker(const Program& prog, DiagList& diags) : diags_(diags) {
@@ -267,12 +415,17 @@ public:
             }
         }
         for (const auto& sd : prog.structs) {
-            structs_[sd.name] = &sd;
+            if (!sd.type_params.empty()) generic_structs_[sd.name] = &sd;
+            else structs_[sd.name] = &sd;
         }
         for (const auto& ed : prog.enums) {
             enums_[ed.name] = &ed;
         }
         for (const auto& fn : prog.functions) {
+            if (!fn.type_params.empty()) {
+                generic_fns_[fn.name] = &fn;
+                continue;
+            }
             std::vector<PassMode> pmodes;
             std::vector<std::string> ptypes;
             pmodes.reserve(fn.params.size());
@@ -305,6 +458,7 @@ public:
 
     void check(Program& prog) {
         for (const auto& sd : prog.structs) {
+            if (!sd.type_params.empty()) continue;
             check_struct(sd);
         }
         for (const auto& ed : prog.enums) {
@@ -323,9 +477,12 @@ public:
             }
         }
         for (auto& fn : prog.functions) {
+            if (!fn.type_params.empty()) continue;
             check_fn(fn);
         }
         pop_scope();
+        for (auto& sd : mono_structs_) prog.structs.push_back(std::move(sd));
+        for (auto& fn : mono_fns_) prog.functions.push_back(std::move(fn));
     }
 
 private:
@@ -364,9 +521,127 @@ private:
             std::string elem = list_elem(type);
             return elem != "void" && is_known_type(elem);
         }
+        std::string base;
+        std::vector<std::string> args;
+        if (split_generic(type, base, args) && generic_structs_.count(base)) {
+            for (const auto& a : args) {
+                if (!is_known_type(a)) return false;
+            }
+            return true;
+        }
         return is_numeric_type(type) || type == "bool" || type == "void" ||
                type == "string" || type == "str" || type == "Arena" ||
                structs_.count(type) > 0 || enums_.count(type) > 0;
+    }
+
+    std::string resolve_type(const std::string& type, const SourceSpan& span) {
+        if (is_result(type)) {
+            return resolve_type(result_ok(type), span) + "!" + resolve_type(result_err(type), span);
+        }
+        if (is_opt(type)) return resolve_type(opt_inner(type), span) + "?";
+        if (is_ptr_type(type)) return "ptr<" + resolve_type(ptr_inner(type), span) + ">";
+        if (is_list_type(type)) return "List<" + resolve_type(list_elem(type), span) + ">";
+        std::string base;
+        std::vector<std::string> args;
+        if (split_generic(type, base, args) && generic_structs_.count(base)) {
+            for (auto& a : args) a = resolve_type(a, span);
+            return instantiate_struct(base, args, span);
+        }
+        return type;
+    }
+
+    std::string instantiate_struct(const std::string& base,
+                                   const std::vector<std::string>& args,
+                                   const SourceSpan& span) {
+        auto git = generic_structs_.find(base);
+        if (git == generic_structs_.end()) return base;
+        const StructDecl& tmpl = *git->second;
+        if (args.size() != tmpl.type_params.size()) {
+            diags_.error("E0203", span,
+                         "wrong type argument count for generic struct '" + base + "'");
+            return "";
+        }
+        std::string mangled = mangle_generic(base, args);
+        if (structs_.count(mangled)) return mangled;
+
+        std::unordered_map<std::string, std::string> tmap;
+        for (size_t i = 0; i < tmpl.type_params.size(); ++i) {
+            tmap[tmpl.type_params[i]] = args[i];
+        }
+        StructDecl inst;
+        inst.is_copy = tmpl.is_copy;
+        inst.name = mangled;
+        inst.span = tmpl.span;
+        for (const auto& f : tmpl.fields) {
+            std::string ft = resolve_type(subst_type(f.type, tmap), span);
+            inst.fields.push_back({ft, f.name, f.span});
+        }
+        mono_structs_.push_back(std::move(inst));
+        const StructDecl& stored = mono_structs_.back();
+        structs_[mangled] = &stored;
+        if (stored.is_copy) {
+            for (const auto& f : stored.fields) {
+                if (!is_copy_type(f.type)) {
+                    diags_.error("E0204", span,
+                                 "copy struct '" + base + "' instantiated with non-copy field '" +
+                                 f.name + "' of type '" + f.type + "'");
+                }
+            }
+        }
+        return mangled;
+    }
+
+    std::string instantiate_fn(const std::string& base,
+                               const std::vector<std::string>& args,
+                               const SourceSpan& span) {
+        auto git = generic_fns_.find(base);
+        if (git == generic_fns_.end()) return base;
+        const FnDecl& tmpl = *git->second;
+        if (args.size() != tmpl.type_params.size()) {
+            diags_.error("E0203", span,
+                         "wrong type argument count for generic function '" + base + "'");
+            return "";
+        }
+        std::string mangled = mangle_generic(base, args);
+        if (fns_.count(mangled)) return mangled;
+
+        std::unordered_map<std::string, std::string> tmap;
+        for (size_t i = 0; i < tmpl.type_params.size(); ++i) {
+            tmap[tmpl.type_params[i]] = args[i];
+        }
+        FnDecl inst;
+        inst.name = mangled;
+        inst.span = tmpl.span;
+        inst.return_type = resolve_type(subst_type(tmpl.return_type, tmap), span);
+        std::vector<PassMode> pmodes;
+        std::vector<std::string> ptypes;
+        for (const auto& p : tmpl.params) {
+            Param np = p;
+            np.type = resolve_type(subst_type(p.type, tmap), span);
+            pmodes.push_back(np.mode);
+            ptypes.push_back(np.type);
+            inst.params.push_back(std::move(np));
+        }
+        for (const auto& st : tmpl.body) {
+            inst.body.push_back(clone_stmt(*st, tmap));
+        }
+        fns_[mangled] = {inst.return_type, std::move(pmodes), std::move(ptypes)};
+        mono_fns_.push_back(std::move(inst));
+        FnDecl& stored = mono_fns_.back();
+
+        // Check the instantiated function body in an isolated scope state.
+        auto saved_scopes = std::move(scopes_);
+        auto saved_ret = std::move(current_ret_);
+        auto saved_borrows = std::move(active_for_borrows_);
+        int saved_unsafe = unsafe_depth_;
+        scopes_.clear();
+        active_for_borrows_.clear();
+        check_fn(stored);
+        scopes_ = std::move(saved_scopes);
+        current_ret_ = std::move(saved_ret);
+        active_for_borrows_ = std::move(saved_borrows);
+        unsafe_depth_ = saved_unsafe;
+        return mangled;
     }
 
     // Checks compatibility against expected type, tagging implicit T -> T? wrapping
@@ -532,13 +807,15 @@ private:
     }
 
     void check_fn(FnDecl& fn) {
+        fn.return_type = resolve_type(fn.return_type, fn.span);
         if (!is_known_type(fn.return_type)) {
             diags_.error("E0203", fn.span, "unknown return type '" + fn.return_type + "'");
         }
         current_ret_ = fn.return_type;
         unsafe_depth_ = 0;
         push_scope();
-        for (const auto& p : fn.params) {
+        for (auto& p : fn.params) {
+            p.type = resolve_type(p.type, p.span);
             declare(p.name, {p.type, false, InitState::Init});
         }
         for (auto& s : fn.body) {
@@ -558,6 +835,7 @@ private:
     void check_stmt(Stmt& s) {
         switch (s.kind) {
             case Stmt::Kind::VarDecl: {
+                s.type = resolve_type(s.type, s.span);
                 // Rule S1 exception: `T?` without initializer starts as `none`.
                 InitState init = (s.expr || is_opt(s.type)) ? InitState::Init : InitState::Uninit;
                 if (!is_known_type(s.type)) {
@@ -1342,6 +1620,37 @@ private:
                     e.args.clear();
                     return target;
                 }
+                if (generic_fns_.count(e.name)) {
+                    const FnDecl& tmpl = *generic_fns_[e.name];
+                    if (e.args.size() != tmpl.params.size()) {
+                        diags_.error("E0203", e.span, "wrong argument count for '" + e.name + "'");
+                        return "";
+                    }
+                    std::unordered_set<std::string> tparams(tmpl.type_params.begin(),
+                                                            tmpl.type_params.end());
+                    std::unordered_map<std::string, std::string> inferred;
+                    for (size_t i = 0; i < e.args.size(); ++i) {
+                        std::string at = check_expr(*e.args[i].value, "");
+                        if (!at.empty() && !unify_type(tmpl.params[i].type, at, tparams, inferred)) {
+                            diags_.error("E0201", e.args[i].value->span,
+                                         "cannot infer consistent type arguments for '" + e.name + "'");
+                            return "";
+                        }
+                    }
+                    std::vector<std::string> targs;
+                    for (const auto& tp : tmpl.type_params) {
+                        auto fit = inferred.find(tp);
+                        if (fit == inferred.end()) {
+                            diags_.error("E0201", e.span,
+                                         "could not infer type parameter '" + tp + "' for '" + e.name + "'");
+                            return "";
+                        }
+                        targs.push_back(resolve_type(fit->second, e.span));
+                    }
+                    std::string mangled = instantiate_fn(e.name, targs, e.span);
+                    if (mangled.empty()) return "";
+                    e.name = mangled;
+                }
                 auto it = fns_.find(e.name);
                 if (it == fns_.end()) {
                     diags_.error("E0203", e.span, "undefined function '" + e.name + "'");
@@ -1884,9 +2193,13 @@ private:
 
     DiagList& diags_;
     std::unordered_map<std::string, const StructDecl*> structs_;
+    std::unordered_map<std::string, const StructDecl*> generic_structs_;
     std::unordered_map<std::string, const EnumDecl*> enums_;
     std::unordered_map<std::string, FnSig> fns_;
+    std::unordered_map<std::string, const FnDecl*> generic_fns_;
     std::unordered_map<std::string, FnSig> methods_;
+    std::deque<StructDecl> mono_structs_;
+    std::deque<FnDecl> mono_fns_;
     std::unordered_set<std::string> c_aliases_;
     std::unordered_map<std::string, FnSig> c_fns_;
     std::vector<Scope> scopes_;

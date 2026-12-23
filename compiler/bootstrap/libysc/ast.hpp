@@ -113,6 +113,7 @@ struct FieldDecl {
 struct StructDecl {
     bool is_copy = false;
     std::string name;
+    std::vector<std::string> type_params;
     SourceSpan span;
     std::vector<FieldDecl> fields;
 };
@@ -141,6 +142,7 @@ struct FnDecl {
     std::string owner_type; // non-empty for methods inside `impl Type`
     std::string return_type;
     std::string name;
+    std::vector<std::string> type_params;
     SourceSpan span;
     std::vector<Param> params;
     std::vector<std::unique_ptr<Stmt>> body;

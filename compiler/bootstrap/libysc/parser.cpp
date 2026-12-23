@@ -75,7 +75,7 @@ size_t Parser::skip_type_tokens(size_t look) const {
     size_t pos = pos_ + look;
     if (pos >= tokens_.size()) return look;
     bool is_generic = (tokens_[pos].kind == TokenKind::KwPtr ||
-                       (tokens_[pos].kind == TokenKind::Ident && tokens_[pos].text == "List")) &&
+                       tokens_[pos].kind == TokenKind::Ident) &&
                       pos + 1 < tokens_.size() && tokens_[pos + 1].kind == TokenKind::Lt;
     ++pos;
     if (is_generic) {
@@ -103,12 +103,16 @@ std::string Parser::parse_base_type() {
         expect(TokenKind::Gt, "'>'");
         return ty;
     }
-    if (peek().kind == TokenKind::Ident && peek().text == "List" &&
-        peek(1).kind == TokenKind::Lt) {
-        advance();
+    if (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Lt) {
+        std::string base = std::string(advance().text);
         expect(TokenKind::Lt, "'<'");
-        std::string ty = "List<" + parse_base_type() + ">";
+        std::string ty = base + "<" + parse_base_type();
+        while (match(TokenKind::Comma)) {
+            ty += ",";
+            ty += parse_base_type();
+        }
         expect(TokenKind::Gt, "'>'");
+        ty += ">";
         return ty;
     }
     return std::string(expect(TokenKind::Ident, "type").text);
@@ -253,6 +257,13 @@ StructDecl Parser::parse_struct(bool is_copy) {
     const Token& name = expect(TokenKind::Ident, "struct name");
     sd.name = std::string(name.text);
     sd.span = name.span;
+    if (match(TokenKind::Lt)) {
+        while (true) {
+            sd.type_params.push_back(std::string(expect(TokenKind::Ident, "type parameter").text));
+            if (!match(TokenKind::Comma)) break;
+        }
+        expect(TokenKind::Gt, "'>'");
+    }
 
     expect(TokenKind::LBrace, "'{'");
     while (peek().kind != TokenKind::RBrace && peek().kind != TokenKind::Eof) {
@@ -291,6 +302,13 @@ FnDecl Parser::parse_fn(const std::string& owner_type) {
     fn.return_type = std::move(ret_type);
     fn.name = std::string(name.text);
     fn.span = name.span;
+    if (match(TokenKind::Lt)) {
+        while (true) {
+            fn.type_params.push_back(std::string(expect(TokenKind::Ident, "type parameter").text));
+            if (!match(TokenKind::Comma)) break;
+        }
+        expect(TokenKind::Gt, "'>'");
+    }
 
     expect(TokenKind::LParen, "'('");
     if (peek().kind != TokenKind::RParen) {
@@ -471,7 +489,7 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         is_ptr_decl = (k == TokenKind::Question || k == TokenKind::Ident || k == TokenKind::LBracket);
     }
     bool is_list_decl = false;
-    if (peek().kind == TokenKind::Ident && peek().text == "List" && peek(1).kind == TokenKind::Lt) {
+    if (peek().kind == TokenKind::Ident && peek(1).kind == TokenKind::Lt) {
         size_t after = skip_type_tokens(0);
         TokenKind k = peek(after).kind;
         is_list_decl = (k == TokenKind::Question || k == TokenKind::Ident);

@@ -1,0 +1,11 @@
+// expect_error: E0201
+T max_val<T>(T a, T b) {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+int main() {
+    return max_val(1, 2.5);
+}

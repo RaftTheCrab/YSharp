@@ -1,0 +1,51 @@
+// expect_exit: 42
+copy struct Pair<T> {
+    T first;
+    T second;
+}
+
+copy struct Tuple2<A, B> {
+    A a;
+    B b;
+}
+
+T max_val<T>(T a, T b) {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+T identity<T>(T x) {
+    return x;
+}
+
+int main() {
+    Pair<int> pi = { first: 20, second: 22 };
+    int sum = pi.first + pi.second;
+    if sum != 42 {
+        return 1;
+    }
+
+    Pair<float> pf = { first: 1.5, second: 2.5 };
+    if pf.first + pf.second != 4.0 {
+        return 2;
+    }
+
+    int m = max_val(10, 42);
+    float mf = max_val(3.5, 9.25);
+    if m != 42 || mf != 9.25 {
+        return 3;
+    }
+
+    Pair<int> p2 = identity(pi);
+    if p2.first + p2.second != 42 {
+        return 4;
+    }
+
+    Tuple2<int, bool> t = { a: 42, b: true };
+    if !t.b {
+        return 5;
+    }
+    return t.a;
+}

@@ -1088,6 +1088,7 @@ std::string emit_c17(const Program& prog) {
         }
     }
     for (const auto& fn : prog.functions) {
+        if (!fn.type_params.empty()) continue;
         if (is_res(fn.return_type)) {
             res_types.insert(fn.return_type);
         } else if (!fn.return_type.empty() && fn.return_type.back() == '?') {
@@ -1103,6 +1104,7 @@ std::string emit_c17(const Program& prog) {
         for (const auto& s : fn.body) collect_types_stmt(*s, opt_types, res_types, list_types);
     }
     for (const auto& sd : prog.structs) {
+        if (!sd.type_params.empty()) continue;
         for (const auto& f : sd.fields) collect_type_ref(f.type, opt_types, res_types, list_types);
     }
     for (const auto& ed : prog.enums) {
@@ -1128,6 +1130,7 @@ std::string emit_c17(const Program& prog) {
     }
 
     for (const auto& sd : prog.structs) {
+        if (!sd.type_params.empty()) continue;
         out << "typedef struct ys_" << sd.name << " {\n";
         for (const auto& f : sd.fields) {
             out << "    " << map_type(f.type) << " " << f.name << ";\n";
@@ -1218,7 +1221,7 @@ std::string emit_c17(const Program& prog) {
         }
     }
     for (const auto& fn : prog.functions) {
-        if (fn.name == "main") continue;
+        if (!fn.type_params.empty() || fn.name == "main") continue;
         emit_fn_sig(out, fn);
         out << ";\n";
     }
@@ -1246,6 +1249,7 @@ std::string emit_c17(const Program& prog) {
         }
     }
     for (const auto& fn : prog.functions) {
+        if (!fn.type_params.empty()) continue;
         EmitCtx ctx;
         ctx.enums = &enum_map;
         ctx.current_ret = fn.return_type;

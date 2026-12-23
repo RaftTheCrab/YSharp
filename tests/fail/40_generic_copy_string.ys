@@ -1,0 +1,10 @@
+// expect_error: E0204
+copy struct Pair<T> {
+    T first;
+    T second;
+}
+
+int main() {
+    Pair<string> p = { first: "a", second: "b" };
+    return 0;
+}
