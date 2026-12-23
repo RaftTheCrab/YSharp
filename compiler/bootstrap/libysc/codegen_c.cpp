@@ -292,6 +292,14 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
             out << " }";
             break;
         case Expr::Kind::Index:
+            if (is_list_type(e.resolved_type) && e.lhs && e.lhs->kind == Expr::Kind::Var) {
+                std::string recv = e.lhs->name;
+                if (!ctx.mut_params.count(recv)) recv = "&(" + recv + ")";
+                out << "(*ys_" << type_slug(e.resolved_type) << "_get_ptr(" << recv << ", (size_t)(";
+                emit_expr(out, *e.rhs, ctx);
+                out << "), \"" << escape_line_path(e.span.file) << "\", " << e.span.line << "))";
+                break;
+            }
             emit_expr(out, *e.lhs, ctx);
             if (e.int_val < 0) {
                 out << "[";
@@ -518,10 +526,17 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             std::string lhs;
             if (s.index_expr) {
                 std::ostringstream idx_ss;
-                idx_ss << s.name << "[ys_bounds_check((size_t)(";
-                emit_expr(idx_ss, *s.index_expr, ctx);
-                idx_ss << "), " << s.array_len << ", \""
-                       << escape_line_path(s.span.file) << "\", " << s.span.line << ")]";
+                if (s.array_len == -2) {
+                    std::string recv = is_mut_param ? s.name : ("&(" + s.name + ")");
+                    idx_ss << "(*ys_" << type_slug(s.list_type) << "_at(" << recv << ", (size_t)(";
+                    emit_expr(idx_ss, *s.index_expr, ctx);
+                    idx_ss << "), \"" << escape_line_path(s.span.file) << "\", " << s.span.line << "))";
+                } else {
+                    idx_ss << s.name << "[ys_bounds_check((size_t)(";
+                    emit_expr(idx_ss, *s.index_expr, ctx);
+                    idx_ss << "), " << s.array_len << ", \""
+                           << escape_line_path(s.span.file) << "\", " << s.span.line << ")]";
+                }
                 lhs = idx_ss.str();
             } else if (!s.field.empty()) {
                 lhs = s.name + (is_mut_param ? "->" : ".") + s.field;
@@ -812,6 +827,12 @@ static void emit_list_wrappers(std::ostringstream& out, const std::string& elem)
     out << "    o.has_value = ys_list_get(&self, idx, &o.value);\n";
     out << "    return o;\n}\n";
     out << "static inline void ys_" << slug << "_set(ys_list_t* self, size_t idx, " << ct << " item, const char* file, int32_t line) { ys_list_set(self, idx, &item, file, line); }\n";
+    out << "static inline " << ct << "* ys_" << slug << "_at(ys_list_t* self, size_t idx, const char* file, int32_t line) {\n";
+    out << "    if (idx >= self->len) ys_panic(\"index out of bounds\", file, line);\n";
+    out << "    return (" << ct << "*)(self->data + idx * self->elem_size);\n}\n";
+    out << "static inline " << ct << "* ys_" << slug << "_get_ptr(const ys_list_t* self, size_t idx, const char* file, int32_t line) {\n";
+    out << "    if (idx >= self->len) ys_panic(\"index out of bounds\", file, line);\n";
+    out << "    return (" << ct << "*)(self->data + idx * self->elem_size);\n}\n";
     out << "static inline size_t ys_" << slug << "_len(ys_list_t self) { return ys_list_len(&self); }\n";
     out << "static inline bool ys_" << slug << "_is_empty(ys_list_t self) { return ys_list_len(&self) == 0; }\n";
     out << "static inline void ys_" << slug << "_clear(ys_list_t* self) { ys_list_clear(self); }\n";

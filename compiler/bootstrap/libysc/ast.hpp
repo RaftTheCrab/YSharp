@@ -86,7 +86,8 @@ struct Stmt {
     SourceSpan span;
     bool is_const = false;
     std::string type;
-    int64_t array_len = -1;     // >= 0 for fixed array T[N] decl or index assign
+    int64_t array_len = -1;     // >= 0 for fixed array T[N] decl or index assign, -2 for List<T> index assign
+    std::string list_type;      // target List<T> type for List<T> index assignment
     std::string name;           // var name, or resolved enum type for Match
     std::string field;          // non-empty for field assignment (p.x = ...)
     std::string unwrap_binding; // non-empty for `if opt |val|`

@@ -1,0 +1,8 @@
+// expect_error: E0308
+int main() {
+    List<int> tmp = List<int>.new();
+    tmp.push(1);
+    const List<int> xs = tmp;
+    xs[0] = 5;
+    return 0;
+}

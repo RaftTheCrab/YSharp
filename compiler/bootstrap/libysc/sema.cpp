@@ -428,6 +428,18 @@ private:
                 }
                 if (s.index_expr) {
                     check_readable(*v, s.name, s.span);
+                    if (is_list_type(v->type)) {
+                        std::string elem = list_elem(v->type);
+                        s.list_type = v->type;
+                        s.type = elem;
+                        s.array_len = -2;
+                        std::string it = check_expr(*s.index_expr, "usize");
+                        check_assignable(*s.index_expr, it, "usize", s.index_expr->span, "list index");
+                        std::string et = check_expr(*s.expr, elem);
+                        check_assignable(*s.expr, et, elem, s.span, "type mismatch");
+                        maybe_move_from_expr(*s.expr, elem);
+                        return;
+                    }
                     if (v->array_len < 0) {
                         diags_.error("E0201", s.span, "cannot index non-array variable '" + s.name + "'");
                         return;
@@ -786,6 +798,13 @@ private:
                     }
                     e.int_val = -1;
                     return ptr_inner(v->type);
+                }
+                if (is_list_type(v->type)) {
+                    std::string it = check_expr(*e.rhs, "usize");
+                    check_assignable(*e.rhs, it, "usize", e.rhs->span, "list index");
+                    e.resolved_type = v->type;
+                    e.int_val = -2;
+                    return list_elem(v->type);
                 }
                 if (v->array_len < 0) {
                     diags_.error("E0201", e.span, "cannot index non-array variable '" + e.lhs->name + "'");

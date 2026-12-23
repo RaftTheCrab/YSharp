@@ -1,0 +1,9 @@
+// expect_error: E0201
+int main() {
+    List<int> xs = List<int>.new();
+    xs.push(1);
+    int i = 0;
+    int v = xs[i];
+    xs.free();
+    return v;
+}

@@ -1,0 +1,47 @@
+// expect_exit: 42
+struct Item {
+    int id;
+}
+
+int main() {
+    List<int> nums = List<int>.new();
+    nums.push(10);
+    nums.push(20);
+    nums.push(30);
+    if nums[0] != 10 || nums[1] != 20 || nums[2] != 30 {
+        return 1;
+    }
+    nums[1] = 25;
+    nums[2] += 5;
+    int sum = 0;
+    for i in 0..3 {
+        sum += nums[usize(i)];
+    }
+    if sum != 70 {
+        return 2;
+    }
+    nums.free();
+
+    Arena scratch = Arena.new(256);
+    List<int> near = List<int>.in(mut scratch);
+    near.push(7);
+    near[0] += 5;
+    int scaled = near[0] * 2;
+    scratch.free();
+    if scaled != 24 {
+        return 3;
+    }
+
+    List<Item> items = List<Item>.new();
+    Item a = { id: 40 };
+    items.push(take a);
+    if items[0].id != 40 {
+        return 4;
+    }
+    items.free();
+
+    if scaled + sum - 52 == 42 {
+        return 42;
+    }
+    return 5;
+}

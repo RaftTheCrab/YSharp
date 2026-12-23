@@ -1,0 +1,8 @@
+// expect_exit: 1
+int main() {
+    List<int> nums = List<int>.new();
+    nums.push(1);
+    int x = nums[3];
+    nums.free();
+    return x;
+}
