@@ -127,59 +127,89 @@ std::string Parser::parse_type() {
 Program Parser::parse_program() {
     Program prog;
     while (peek().kind != TokenKind::Eof) {
+        bool is_pub = match(TokenKind::KwPub);
         if (match(TokenKind::KwCopy)) {
-            if (peek().kind == TokenKind::KwEnum) prog.enums.push_back(parse_enum(true));
-            else prog.structs.push_back(parse_struct(true));
+            if (peek().kind == TokenKind::KwEnum) {
+                auto ed = parse_enum(true);
+                ed.is_pub = is_pub;
+                prog.enums.push_back(std::move(ed));
+            } else {
+                auto sd = parse_struct(true);
+                sd.is_pub = is_pub;
+                prog.structs.push_back(std::move(sd));
+            }
         } else if (peek().kind == TokenKind::KwStruct) {
-            prog.structs.push_back(parse_struct(false));
+            auto sd = parse_struct(false);
+            sd.is_pub = is_pub;
+            prog.structs.push_back(std::move(sd));
         } else if (peek().kind == TokenKind::KwEnum) {
-            prog.enums.push_back(parse_enum(false));
+            auto ed = parse_enum(false);
+            ed.is_pub = is_pub;
+            prog.enums.push_back(std::move(ed));
         } else if (peek().kind == TokenKind::KwImport) {
-            CImport imp;
-            imp.span = advance().span;
-            if (peek().kind != TokenKind::Ident || peek().text != "c") {
-                diags_.error("E0104", peek().span, "expected 'c' after 'import'");
-                sync_stmt();
-                continue;
-            }
-            advance(); // 'c'
-            if (peek().kind == TokenKind::StringLit) {
-                std::string_view sv = advance().text;
-                if (sv.size() >= 2 && sv.front() == '"' && sv.back() == '"') {
-                    sv = sv.substr(1, sv.size() - 2);
+            SourceSpan ispan = advance().span;
+            if (peek().kind == TokenKind::Ident && peek().text == "c" &&
+                (peek(1).kind == TokenKind::StringLit || peek(1).kind == TokenKind::Lt)) {
+                CImport imp;
+                imp.span = ispan;
+                advance(); // 'c'
+                if (peek().kind == TokenKind::StringLit) {
+                    std::string_view sv = advance().text;
+                    if (sv.size() >= 2 && sv.front() == '"' && sv.back() == '"') {
+                        sv = sv.substr(1, sv.size() - 2);
+                    }
+                    imp.header = std::string(sv);
+                    imp.is_system = false;
+                } else if (match(TokenKind::Lt)) {
+                    std::string hdr;
+                    while (peek().kind != TokenKind::Gt && peek().kind != TokenKind::Eof) {
+                        hdr += std::string(advance().text);
+                    }
+                    expect(TokenKind::Gt, "'>'");
+                    imp.header = std::move(hdr);
+                    imp.is_system = true;
+                } else {
+                    diags_.error("E0104", peek().span, "expected header path string or <header.h>");
+                    sync_stmt();
+                    continue;
                 }
-                imp.header = std::string(sv);
-                imp.is_system = false;
-            } else if (match(TokenKind::Lt)) {
-                std::string hdr;
-                while (peek().kind != TokenKind::Gt && peek().kind != TokenKind::Eof) {
-                    hdr += std::string(advance().text);
+                if (peek().kind == TokenKind::Ident && peek().text == "as") {
+                    advance();
+                    imp.alias = std::string(expect(TokenKind::Ident, "import alias").text);
+                } else {
+                    size_t slash = imp.header.find_last_of("/\\");
+                    std::string base = (slash == std::string::npos) ? imp.header : imp.header.substr(slash + 1);
+                    size_t dot = base.find('.');
+                    imp.alias = (dot == std::string::npos) ? base : base.substr(0, dot);
                 }
-                expect(TokenKind::Gt, "'>'");
-                imp.header = std::move(hdr);
-                imp.is_system = true;
+                expect(TokenKind::Semicolon, "';'");
+                prog.c_imports.push_back(std::move(imp));
             } else {
-                diags_.error("E0104", peek().span, "expected header path string or <header.h>");
-                sync_stmt();
-                continue;
+                ModuleImport mimp;
+                mimp.span = ispan;
+                std::string mpath = std::string(expect(TokenKind::Ident, "module name").text);
+                std::string last = mpath;
+                while (match(TokenKind::Dot)) {
+                    last = std::string(expect(TokenKind::Ident, "module segment").text);
+                    mpath += "." + last;
+                }
+                mimp.module_path = std::move(mpath);
+                if (peek().kind == TokenKind::Ident && peek().text == "as") {
+                    advance();
+                    mimp.alias = std::string(expect(TokenKind::Ident, "import alias").text);
+                } else {
+                    mimp.alias = std::move(last);
+                }
+                expect(TokenKind::Semicolon, "';'");
+                prog.imports.push_back(std::move(mimp));
             }
-            if (peek().kind == TokenKind::Ident && peek().text == "as") {
-                advance();
-                imp.alias = std::string(expect(TokenKind::Ident, "import alias").text);
-            } else {
-                size_t slash = imp.header.find_last_of("/\\");
-                std::string base = (slash == std::string::npos) ? imp.header : imp.header.substr(slash + 1);
-                size_t dot = base.find('.');
-                imp.alias = (dot == std::string::npos) ? base : base.substr(0, dot);
-            }
-            expect(TokenKind::Semicolon, "';'");
-            prog.c_imports.push_back(std::move(imp));
         } else if (peek().kind == TokenKind::KwImpl) {
             prog.impls.push_back(parse_impl());
         } else if (peek().kind == TokenKind::KwConst) {
             GlobalDecl g;
             g.span = advance().span;
             g.is_const = true;
+            g.is_pub = is_pub;
             g.type = parse_type();
             g.name = std::string(expect(TokenKind::Ident, "constant name").text);
             expect(TokenKind::Assign, "'='");
@@ -199,6 +229,7 @@ Program Parser::parse_program() {
                 (peek(look + 1).kind == TokenKind::Assign || peek(look + 1).kind == TokenKind::Semicolon)) {
                 GlobalDecl g;
                 g.is_const = false;
+                g.is_pub = is_pub;
                 g.type = parse_type();
                 const Token& vname = expect(TokenKind::Ident, "variable name");
                 g.name = std::string(vname.text);
@@ -207,7 +238,9 @@ Program Parser::parse_program() {
                 expect(TokenKind::Semicolon, "';'");
                 prog.globals.push_back(std::move(g));
             } else {
-                prog.functions.push_back(parse_fn());
+                auto fn = parse_fn();
+                fn.is_pub = is_pub;
+                prog.functions.push_back(std::move(fn));
             }
         } else {
             diags_.error("E0104", peek().span, "expected top-level declaration");

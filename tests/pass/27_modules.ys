@@ -1,0 +1,9 @@
+// expect_exit: 42
+import mod_math;
+import mod_math as m;
+
+int main() {
+    int a = mod_math.add(20, 2);
+    int b = m.double_it(10);
+    return a + b;
+}

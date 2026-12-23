@@ -1,0 +1,6 @@
+// expect_error: E0602
+import mod_priv;
+
+int main() {
+    return mod_priv.hidden_fn();
+}

@@ -1,0 +1,11 @@
+pub int add(int a, int b) {
+    return a + b;
+}
+
+pub int double_it(int x) {
+    return secret_mul(x, 2);
+}
+
+int secret_mul(int a, int b) {
+    return a * b;
+}

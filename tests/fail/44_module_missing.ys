@@ -1,0 +1,6 @@
+// expect_error: E0603
+import no_such_module_xyz;
+
+int main() {
+    return 0;
+}

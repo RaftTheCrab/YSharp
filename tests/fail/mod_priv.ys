@@ -1,0 +1,7 @@
+pub int ok_fn() {
+    return 1;
+}
+
+int hidden_fn() {
+    return 99;
+}

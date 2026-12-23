@@ -1,0 +1,6 @@
+// expect_error: E0601
+import self_cycle;
+
+int main() {
+    return 0;
+}

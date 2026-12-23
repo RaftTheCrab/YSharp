@@ -112,6 +112,7 @@ struct FieldDecl {
 
 struct StructDecl {
     bool is_copy = false;
+    bool is_pub = false;
     std::string name;
     std::vector<std::string> type_params;
     SourceSpan span;
@@ -126,6 +127,7 @@ struct EnumVariant {
 
 struct EnumDecl {
     bool is_copy = false;
+    bool is_pub = false;
     std::string name;
     SourceSpan span;
     std::vector<EnumVariant> variants;
@@ -140,6 +142,7 @@ struct Param {
 
 struct FnDecl {
     std::string owner_type; // non-empty for methods inside `impl Type`
+    bool is_pub = false;
     std::string return_type;
     std::string name;
     std::vector<std::string> type_params;
@@ -156,6 +159,7 @@ struct ImplDecl {
 
 struct GlobalDecl {
     bool is_const = false;
+    bool is_pub = false;
     std::string type;
     std::string name;
     SourceSpan span;
@@ -169,7 +173,23 @@ struct CImport {
     SourceSpan span;
 };
 
+struct ModuleImport {
+    std::string module_path; // e.g. "game.player" or "mod_math"
+    std::string alias;       // e.g. "player" or "mod_math"
+    SourceSpan span;
+};
+
+struct ModuleExport {
+    std::string alias;
+    std::string module_path;
+    std::string name;          // original unprefixed name
+    std::string prefixed_name; // module-prefixed symbol name
+    bool is_pub = false;
+};
+
 struct Program {
+    std::vector<ModuleImport> imports;
+    std::vector<ModuleExport> mod_exports;
     std::vector<CImport> c_imports;
     std::vector<StructDecl> structs;
     std::vector<EnumDecl> enums;

@@ -18,6 +18,7 @@ static TokenKind lookup_keyword(std::string_view text) {
     if (text == "fail")     return TokenKind::KwFail;
     if (text == "unsafe")   return TokenKind::KwUnsafe;
     if (text == "ptr")      return TokenKind::KwPtr;
+    if (text == "pub")      return TokenKind::KwPub;
     if (text == "try")      return TokenKind::KwTry;
     if (text == "if")       return TokenKind::KwIf;
     if (text == "else")     return TokenKind::KwElse;

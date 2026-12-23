@@ -395,6 +395,10 @@ static std::unique_ptr<Stmt> clone_stmt(const Stmt& s,
 class Checker {
 public:
     Checker(const Program& prog, DiagList& diags) : diags_(diags) {
+        for (const auto& ex : prog.mod_exports) {
+            mod_aliases_.insert(ex.alias);
+            mod_exports_[ex.alias + "::" + ex.name] = ex;
+        }
         for (const auto& imp : prog.c_imports) {
             c_aliases_.insert(imp.alias);
             if (!imp.is_system) {
@@ -1379,8 +1383,8 @@ private:
                 }
                 auto it = enums_.find(e.name);
                 if (it == enums_.end()) {
-                    // Rewrite `var.method(args)` or `c_alias.fn(args)` into MethodCall.
-                    if (lookup(e.name) || c_aliases_.count(e.name)) {
+                    // Rewrite `var.method(args)`, `c_alias.fn(args)`, or `mod_alias.fn(args)`.
+                    if (lookup(e.name) || c_aliases_.count(e.name) || mod_aliases_.count(e.name)) {
                         auto recv = std::make_unique<Expr>();
                         recv->kind = Expr::Kind::Var;
                         recv->span = e.span;
@@ -1988,6 +1992,27 @@ private:
 
     std::string check_method_call(Expr& e) {
         if (e.lhs && e.lhs->kind == Expr::Kind::Var && !lookup(e.lhs->name) &&
+            mod_aliases_.count(e.lhs->name)) {
+            std::string alias = e.lhs->name;
+            std::string sym = e.name;
+            auto mit = mod_exports_.find(alias + "::" + sym);
+            if (mit == mod_exports_.end()) {
+                diags_.error("E0203", e.span,
+                             "module '" + alias + "' has no member '" + sym + "'");
+                for (auto& a : e.args) check_expr(*a.value, "");
+                return "";
+            }
+            if (!mit->second.is_pub) {
+                diags_.error("E0602", e.span,
+                             "'" + sym + "' is private in module '" +
+                             mit->second.module_path + "' (add 'pub' to export)");
+            }
+            e.kind = Expr::Kind::Call;
+            e.name = mit->second.prefixed_name;
+            e.lhs.reset();
+            return check_expr(e, "");
+        }
+        if (e.lhs && e.lhs->kind == Expr::Kind::Var && !lookup(e.lhs->name) &&
             c_aliases_.count(e.lhs->name)) {
             std::string alias = e.lhs->name;
             std::string fname = e.name;
@@ -2202,6 +2227,8 @@ private:
     std::deque<FnDecl> mono_fns_;
     std::unordered_set<std::string> c_aliases_;
     std::unordered_map<std::string, FnSig> c_fns_;
+    std::unordered_set<std::string> mod_aliases_;
+    std::unordered_map<std::string, ModuleExport> mod_exports_;
     std::vector<Scope> scopes_;
     std::unordered_map<std::string, ActiveForBorrow> active_for_borrows_;
     std::string current_ret_;

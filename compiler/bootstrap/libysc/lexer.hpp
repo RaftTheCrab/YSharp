@@ -27,6 +27,7 @@ enum class TokenKind {
     KwFail,
     KwUnsafe,
     KwPtr,
+    KwPub,
     KwTry,
     KwIf,
     KwElse,

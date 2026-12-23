@@ -37,8 +37,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - CLI `-h` / `--help` flag in `compiler/bootstrap/cli/main.cpp`.
   - Bootstrap C interop: `import c "header.h" [as alias];` and `import c <header.h> [as alias];`, subset C prototype parsing & type checking for local headers, `#include` + direct C call lowering (`Expr::Kind::CCall`), and `E0502` rejecting imported C calls outside `unsafe { ... }` (`S12`).
   - User-defined generics with monomorphization: generic `struct`/`copy struct` (`struct Pair<T>`, `struct Tuple2<A, B>`) and generic functions (`T max_val<T>(T a, T b)`) with type argument inference from call arguments, AST cloning + substitution in `sema.cpp`, `E0204` enforcement for `copy struct` instantiations with non-copy fields, and `E0201` on conflicting inferred type arguments.
+  - Y# module system: file-based `import mod[.sub] [as alias];`, `pub` visibility modifier on top-level declarations, recursive `ModuleLoader` with intra-module call prefixing, DAG cycle detection (`E0601`), private member access rejection (`E0602`), and missing module diagnostics (`E0603`).
 - C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` arithmetic helpers, `ys_string`, `ys_str_eq`, string helper methods, print helpers, `ys_arena_t`/`ys_list_t` allocators and operations).
-- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (67 passing tests: 26 `tests/pass/`, 41 `tests/fail/`).
+- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (71 passing tests: 27 `tests/pass/`, 44 `tests/fail/`).
 
 ### Fixed
 - Synced plan documents: resolved license/versioning status in `Plan/11-risks-and-first-steps.md`, added `access`/`fail`/`test` to keywords in `Plan/13-v1-language-spec.md`, and aligned allocation wording in `Plan/01-goal-and-principles.md`.
