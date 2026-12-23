@@ -1,9 +1,11 @@
 #pragma once
 
-static inline int ys_test_c_add(int a, int b);
-static inline int ys_test_c_mul(int a, int b);
+#define YS_TEST_BASE 20
+#define YS_TEST_SCALE 2.5
 
-static inline int ys_test_c_add(int a, int b) {
+typedef int ys_test_int;
+
+static inline ys_test_int ys_test_c_add(ys_test_int a, ys_test_int b) {
     return a + b;
 }
 

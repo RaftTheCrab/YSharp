@@ -2,16 +2,21 @@
 import c "test_c_helper.h" as h;
 
 int main() {
+    int base = h.YS_TEST_BASE;
+    float scale = h.YS_TEST_SCALE;
+    if scale != 2.5 {
+        return 1;
+    }
     int sum = 0;
     unsafe {
-        sum = h.ys_test_c_add(20, 22);
+        sum = h.ys_test_c_add(base, 22);
     }
     int prod = 0;
     unsafe {
         prod = h.ys_test_c_mul(6, 7);
     }
     if sum != 42 || prod != 42 {
-        return 1;
+        return 2;
     }
     return sum;
 }

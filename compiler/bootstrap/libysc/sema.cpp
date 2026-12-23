@@ -187,21 +187,102 @@ static std::string strip_c_comments_and_pp(const std::string& src) {
     return out;
 }
 
+static void parse_c_defines(const std::string& src, const std::string& alias,
+                            std::unordered_map<std::string, std::string>& c_consts) {
+    size_t pos = 0;
+    while (pos < src.size()) {
+        size_t nl = src.find('\n', pos);
+        std::string line = (nl == std::string::npos) ? src.substr(pos) : src.substr(pos, nl - pos);
+        pos = (nl == std::string::npos) ? src.size() : nl + 1;
+        size_t i = 0;
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        if (i >= line.size() || line[i] != '#') continue;
+        ++i;
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        if (line.compare(i, 6, "define") != 0) continue;
+        i += 6;
+        if (i >= line.size() || !(line[i] == ' ' || line[i] == '\t')) continue;
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        size_t ns = i;
+        while (i < line.size() && (std::isalnum(static_cast<unsigned char>(line[i])) || line[i] == '_')) ++i;
+        if (i == ns) continue;
+        // Skip function-like macros `#define FOO(x) ...`.
+        if (i < line.size() && line[i] == '(') continue;
+        std::string name = line.substr(ns, i - ns);
+        while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
+        size_t vs = i;
+        while (i < line.size() && !std::isspace(static_cast<unsigned char>(line[i])) &&
+               !(line[i] == '/' && i + 1 < line.size() && (line[i + 1] == '/' || line[i + 1] == '*'))) {
+            ++i;
+        }
+        std::string val = line.substr(vs, i - vs);
+        if (val.empty()) continue;
+        bool is_num = true;
+        bool is_float = false;
+        size_t j = (val[0] == '-' || val[0] == '+') ? 1 : 0;
+        if (j >= val.size()) continue;
+        for (; j < val.size(); ++j) {
+            if (val[j] == '.' && !is_float) is_float = true;
+            else if (!std::isdigit(static_cast<unsigned char>(val[j]))) { is_num = false; break; }
+        }
+        if (is_num) {
+            c_consts[alias + "::" + name] = is_float ? "float" : "int";
+        }
+    }
+}
+
 static void parse_c_header_protos(const std::string& src, const std::string& alias,
-                                  std::unordered_map<std::string, FnSig>& out) {
+                                  std::unordered_map<std::string, FnSig>& out,
+                                  std::unordered_map<std::string, std::string>& c_consts) {
+    parse_c_defines(src, alias, c_consts);
     std::string cleaned = strip_c_comments_and_pp(src);
-    size_t start = 0;
-    while (start < cleaned.size()) {
-        size_t semi = cleaned.find(';', start);
-        if (semi == std::string::npos) break;
-        std::string stmt = cleaned.substr(start, semi - start);
-        start = semi + 1;
-        // Skip function bodies and typedefs/structs for the bootstrap subset.
-        if (stmt.find('{') != std::string::npos || stmt.find('}') != std::string::npos) continue;
-        size_t lp = stmt.find('(');
-        size_t rp = stmt.rfind(')');
+    std::unordered_map<std::string, std::string> typedefs;
+    auto resolve_c_ty = [&](const std::string& raw) -> std::string {
+        std::string m = map_c_type(raw);
+        auto it = typedefs.find(m);
+        return it != typedefs.end() ? it->second : m;
+    };
+
+    size_t i = 0;
+    while (i < cleaned.size()) {
+        while (i < cleaned.size() && std::isspace(static_cast<unsigned char>(cleaned[i]))) ++i;
+        if (i >= cleaned.size()) break;
+        size_t stmt_start = i;
+        while (i < cleaned.size() && cleaned[i] != ';' && cleaned[i] != '{') ++i;
+        if (i >= cleaned.size()) break;
+        char delim = cleaned[i];
+        std::string header = cleaned.substr(stmt_start, i - stmt_start);
+        ++i;
+        if (delim == '{') {
+            // Skip balanced body `{ ... }`.
+            int depth = 1;
+            while (i < cleaned.size() && depth > 0) {
+                if (cleaned[i] == '{') ++depth;
+                else if (cleaned[i] == '}') --depth;
+                ++i;
+            }
+        }
+        // Handle simple `typedef old_type new_name;`.
+        if (delim == ';' && header.compare(0, 8, "typedef ") == 0) {
+            std::string rest = header.substr(8);
+            while (!rest.empty() && std::isspace(static_cast<unsigned char>(rest.back()))) rest.pop_back();
+            size_t ne = rest.size();
+            size_t ns = ne;
+            while (ns > 0 && (std::isalnum(static_cast<unsigned char>(rest[ns - 1])) || rest[ns - 1] == '_')) {
+                --ns;
+            }
+            if (ns > 0 && ns < ne) {
+                std::string new_name = rest.substr(ns, ne - ns);
+                std::string old_raw = rest.substr(0, ns);
+                typedefs[new_name] = resolve_c_ty(old_raw);
+            }
+            continue;
+        }
+        if (header.find('}') != std::string::npos) continue;
+        size_t lp = header.find('(');
+        size_t rp = header.rfind(')');
         if (lp == std::string::npos || rp == std::string::npos || rp < lp) continue;
-        std::string prefix = stmt.substr(0, lp);
+        std::string prefix = header.substr(0, lp);
         while (!prefix.empty() && std::isspace(static_cast<unsigned char>(prefix.back()))) {
             prefix.pop_back();
         }
@@ -216,10 +297,10 @@ static void parse_c_header_protos(const std::string& src, const std::string& ali
         std::string ret_raw = prefix.substr(0, name_start);
         if (ret_raw.find("typedef") != std::string::npos) continue;
         FnSig sig;
-        sig.return_type = map_c_type(ret_raw);
+        sig.return_type = resolve_c_ty(ret_raw);
         if (sig.return_type.empty()) continue;
 
-        std::string params = stmt.substr(lp + 1, rp - lp - 1);
+        std::string params = header.substr(lp + 1, rp - lp - 1);
         size_t ps = 0;
         while (ps < params.size()) {
             size_t comma = params.find(',', ps);
@@ -229,7 +310,6 @@ static void parse_c_header_protos(const std::string& src, const std::string& ali
             while (!p.empty() && std::isspace(static_cast<unsigned char>(p.front()))) p.erase(p.begin());
             while (!p.empty() && std::isspace(static_cast<unsigned char>(p.back()))) p.pop_back();
             if (p.empty() || p == "void") continue;
-            // Strip trailing parameter identifier if present.
             size_t pe = p.size();
             size_t pn = pe;
             while (pn > 0 && (std::isalnum(static_cast<unsigned char>(p[pn - 1])) || p[pn - 1] == '_')) {
@@ -239,7 +319,7 @@ static void parse_c_header_protos(const std::string& src, const std::string& ali
                 p = p.substr(0, pn);
             }
             sig.param_modes.push_back(PassMode::Borrow);
-            sig.param_types.push_back(map_c_type(p));
+            sig.param_types.push_back(resolve_c_ty(p));
         }
         out[alias + "::" + fname] = std::move(sig);
     }
@@ -414,7 +494,7 @@ public:
                 if (in) {
                     std::ostringstream ss;
                     ss << in.rdbuf();
-                    parse_c_header_protos(ss.str(), imp.alias, c_fns_);
+                    parse_c_header_protos(ss.str(), imp.alias, c_fns_, c_consts_);
                 }
             }
         }
@@ -1367,6 +1447,16 @@ private:
                     e.variant = v->name;
                     return e.name;
                 }
+                if (e.lhs && e.lhs->kind == Expr::Kind::Var && !lookup(e.lhs->name) &&
+                    c_aliases_.count(e.lhs->name)) {
+                    auto cit = c_consts_.find(e.lhs->name + "::" + e.name);
+                    if (cit != c_consts_.end()) {
+                        e.kind = Expr::Kind::Var;
+                        e.lhs.reset();
+                        e.resolved_type = cit->second;
+                        return cit->second;
+                    }
+                }
                 std::string obj_type = check_expr(*e.lhs, "");
                 if (obj_type.empty()) return "";
                 const FieldDecl* f = find_field(obj_type, e.name);
@@ -2227,6 +2317,7 @@ private:
     std::deque<FnDecl> mono_fns_;
     std::unordered_set<std::string> c_aliases_;
     std::unordered_map<std::string, FnSig> c_fns_;
+    std::unordered_map<std::string, std::string> c_consts_;
     std::unordered_set<std::string> mod_aliases_;
     std::unordered_map<std::string, ModuleExport> mod_exports_;
     std::vector<Scope> scopes_;
