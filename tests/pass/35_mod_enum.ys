@@ -1,0 +1,16 @@
+// expect_exit: 42
+import mod_enum as me;
+
+int area(me.Shape s) {
+    match s {
+        Empty => { return 0; }
+        Box(w, h) => { return w * h; }
+    }
+    return 0;
+}
+
+int main() {
+    me.Shape e = me.Shape.Empty;
+    me.Shape b = me.Shape.Box(6, 7);
+    return area(e) + area(b);
+}

@@ -1,0 +1,4 @@
+pub copy enum Shape {
+    Empty,
+    Box(int w, int h),
+}

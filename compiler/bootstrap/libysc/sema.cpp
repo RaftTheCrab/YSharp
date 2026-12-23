@@ -1127,6 +1127,15 @@ private:
             p.type = resolve_type(p.type, p.span);
             declare(p.name, {p.type, false, InitState::Init});
         }
+        if (fn.owner_type.empty()) {
+            auto fit = fns_.find(fn.name);
+            if (fit != fns_.end()) {
+                fit->second.return_type = fn.return_type;
+                for (size_t i = 0; i < fn.params.size() && i < fit->second.param_types.size(); ++i) {
+                    fit->second.param_types[i] = fn.params[i].type;
+                }
+            }
+        }
         for (auto& s : fn.body) {
             check_stmt(*s);
         }
@@ -1663,6 +1672,37 @@ private:
                 return v->type;
             }
             case Expr::Kind::FieldAccess: {
+                // Cross-module unit enum variant: `mod.Enum.Unit`.
+                if (e.lhs && e.lhs->kind == Expr::Kind::FieldAccess &&
+                    e.lhs->lhs && e.lhs->lhs->kind == Expr::Kind::Var &&
+                    !lookup(e.lhs->lhs->name) && mod_aliases_.count(e.lhs->lhs->name)) {
+                    std::string alias = e.lhs->lhs->name;
+                    std::string ename = e.lhs->name;
+                    auto mit = mod_exports_.find(alias + "::" + ename);
+                    if (mit != mod_exports_.end() && enums_.count(mit->second.prefixed_name)) {
+                        if (!mit->second.is_pub) {
+                            diags_.error("E0602", e.span,
+                                         "'" + ename + "' is private in module '" +
+                                         mit->second.module_path + "' (add 'pub' to export)");
+                        }
+                        std::string full = mit->second.prefixed_name;
+                        const EnumVariant* v = find_variant(full, e.name);
+                        if (!v) {
+                            diags_.error("E0203", e.span,
+                                         "enum '" + ename + "' has no variant '" + e.name + "'");
+                            return "";
+                        }
+                        if (!v->payload_types.empty()) {
+                            diags_.error("E0201", e.span,
+                                         "variant '" + e.name + "' requires payload arguments");
+                        }
+                        e.kind = Expr::Kind::EnumInit;
+                        e.name = full;
+                        e.variant = v->name;
+                        e.lhs.reset();
+                        return full;
+                    }
+                }
                 // Unit enum variant access (e.g. `Shape.Empty`) arrives as FieldAccess.
                 if (e.lhs->kind == Expr::Kind::Var && enums_.count(e.lhs->name)) {
                     const EnumVariant* v = find_variant(e.lhs->name, e.name);
@@ -2425,6 +2465,26 @@ private:
     }
 
     std::string check_method_call(Expr& e) {
+        // Cross-module payload enum variant: `mod.Enum.Variant(args...)`.
+        if (e.lhs && e.lhs->kind == Expr::Kind::FieldAccess &&
+            e.lhs->lhs && e.lhs->lhs->kind == Expr::Kind::Var &&
+            !lookup(e.lhs->lhs->name) && mod_aliases_.count(e.lhs->lhs->name)) {
+            std::string alias = e.lhs->lhs->name;
+            std::string ename = e.lhs->name;
+            auto mit = mod_exports_.find(alias + "::" + ename);
+            if (mit != mod_exports_.end() && enums_.count(mit->second.prefixed_name)) {
+                if (!mit->second.is_pub) {
+                    diags_.error("E0602", e.span,
+                                 "'" + ename + "' is private in module '" +
+                                 mit->second.module_path + "' (add 'pub' to export)");
+                }
+                e.kind = Expr::Kind::EnumInit;
+                e.variant = e.name;
+                e.name = mit->second.prefixed_name;
+                e.lhs.reset();
+                return check_expr(e, "");
+            }
+        }
         if (e.lhs && e.lhs->kind == Expr::Kind::Var && !lookup(e.lhs->name) &&
             mod_aliases_.count(e.lhs->name)) {
             std::string alias = e.lhs->name;
