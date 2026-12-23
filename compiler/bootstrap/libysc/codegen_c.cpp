@@ -80,6 +80,26 @@ static std::string handle_inner(const std::string& t) {
     return t.substr(7, t.size() - 8);
 }
 
+static bool is_map_type(const std::string& t) {
+    return t.size() > 6 && t.compare(0, 4, "Map<") == 0 && t.back() == '>';
+}
+
+static bool map_kv(const std::string& t, std::string& k, std::string& v) {
+    if (!is_map_type(t)) return false;
+    std::string inner = t.substr(4, t.size() - 5);
+    int depth = 0;
+    for (size_t i = 0; i < inner.size(); ++i) {
+        if (inner[i] == '<') ++depth;
+        else if (inner[i] == '>') --depth;
+        else if (inner[i] == ',' && depth == 0) {
+            k = inner.substr(0, i);
+            v = inner.substr(i + 1);
+            return true;
+        }
+    }
+    return false;
+}
+
 static std::string type_slug(const std::string& t) {
     if (is_res(t)) return "res_" + type_slug(res_ok(t)) + "_" + type_slug(res_err(t));
     if (!t.empty() && t.back() == '?') return "opt_" + type_slug(t.substr(0, t.size() - 1));
@@ -89,6 +109,10 @@ static std::string type_slug(const std::string& t) {
     if (is_channel_type(t)) return "Channel_" + type_slug(channel_inner(t));
     if (is_pool_type(t)) return "Pool_" + type_slug(pool_inner(t));
     if (is_handle_type(t)) return "Handle_" + type_slug(handle_inner(t));
+    if (is_map_type(t)) {
+        std::string k, v;
+        if (map_kv(t, k, v)) return "Map_" + type_slug(k) + "_" + type_slug(v);
+    }
     return t;
 }
 
@@ -101,6 +125,7 @@ static std::string map_type(const std::string& t) {
     if (is_channel_type(t)) return "ys_channel_t";
     if (is_pool_type(t)) return "ys_pool_t";
     if (is_handle_type(t)) return "ys_handle_t";
+    if (is_map_type(t)) return "ys_map_t";
     if (t == "Arena") return "ys_arena_t";
     if (t == "int" || t == "int32") return "int32_t";
     if (t == "int8") return "int8_t";
@@ -152,7 +177,8 @@ static const char* checked_assign_helper(const std::string& op, const std::strin
 }
 
 static bool is_droppable_type(const std::string& t) {
-    return t == "Arena" || is_list_type(t) || is_channel_type(t) || is_pool_type(t);
+    return t == "Arena" || is_list_type(t) || is_channel_type(t) ||
+           is_pool_type(t) || is_map_type(t);
 }
 
 struct DropVar {
@@ -200,6 +226,7 @@ static void emit_drop_var(std::ostringstream& out, const DropVar& v, int depth) 
     if (v.type == "Arena") out << "ys_arena_free(&" << v.name << ");\n";
     else if (is_channel_type(v.type)) out << "ys_channel_free(&" << v.name << ");\n";
     else if (is_pool_type(v.type)) out << "ys_pool_free(&" << v.name << ");\n";
+    else if (is_map_type(v.type)) out << "ys_map_free(&" << v.name << ");\n";
     else out << "ys_list_free(&" << v.name << ");\n";
 }
 
@@ -1096,6 +1123,13 @@ static void collect_type_ref(const std::string& t, std::unordered_set<std::strin
         std::string inner = t.substr(0, t.size() - 1);
         opts.insert(inner);
         collect_type_ref(inner, opts, results, lists);
+    } else if (is_map_type(t)) {
+        std::string k, v;
+        if (map_kv(t, k, v)) {
+            lists.insert(t);
+            collect_type_ref(k, opts, results, lists);
+            collect_type_ref(v, opts, results, lists);
+        }
     } else if (is_pool_type(t)) {
         lists.insert(t);
         collect_type_ref(pool_inner(t), opts, results, lists);
@@ -1247,7 +1281,9 @@ std::string emit_c17(const Program& prog) {
     }
     // List<T> pop/get and Channel<T> recv/try_recv return T?, so declare optional wrappers.
     for (const auto& lt : list_types) {
-        std::string el = is_channel_type(lt) ? channel_inner(lt)
+        std::string k, v;
+        std::string el = map_kv(lt, k, v) ? v
+                       : is_channel_type(lt) ? channel_inner(lt)
                        : is_pool_type(lt) ? pool_inner(lt)
                        : list_elem(lt);
         if (el != "void") opt_types.insert(el);
@@ -1322,7 +1358,29 @@ std::string emit_c17(const Program& prog) {
     std::vector<std::string> list_vec(list_types.begin(), list_types.end());
     std::sort(list_vec.begin(), list_vec.end());
     for (const auto& lt : list_vec) {
-        if (is_pool_type(lt)) {
+        if (is_map_type(lt)) {
+            std::string k, v;
+            map_kv(lt, k, v);
+            std::string slug = "Map_" + type_slug(k) + "_" + type_slug(v);
+            std::string ck = map_type(k);
+            std::string cv = map_type(v);
+            std::string opt = "ys_opt_" + type_slug(v);
+            const char* hfn = (k == "string" || k == "str") ? "ys_hash_str"
+                            : (k == "int64") ? "ys_hash_i64" : "ys_hash_i32";
+            const char* efn = (k == "string" || k == "str") ? "ys_eq_str"
+                            : (k == "int64") ? "ys_eq_i64" : "ys_eq_i32";
+            out << "static inline ys_map_t ys_" << slug << "_new(void) { return ys_map_new(sizeof(" << ck << "), sizeof(" << cv << "), " << hfn << ", " << efn << "); }\n";
+            out << "static inline void ys_" << slug << "_insert(ys_map_t* self, " << ck << " k, " << cv << " v) { ys_map_insert(self, &k, &v); }\n";
+            out << "static inline " << opt << " ys_" << slug << "_get(ys_map_t self, " << ck << " k) {\n";
+            out << "    " << opt << " o = { .has_value = false };\n";
+            out << "    o.has_value = ys_map_get(&self, &k, &o.value);\n";
+            out << "    return o;\n}\n";
+            out << "static inline bool ys_" << slug << "_contains(ys_map_t self, " << ck << " k) { return ys_map_get(&self, &k, NULL); }\n";
+            out << "static inline bool ys_" << slug << "_remove(ys_map_t* self, " << ck << " k) { return ys_map_remove(self, &k); }\n";
+            out << "static inline size_t ys_" << slug << "_len(ys_map_t self) { return ys_map_len(&self); }\n";
+            out << "static inline void ys_" << slug << "_clear(ys_map_t* self) { ys_map_clear(self); }\n";
+            out << "static inline void ys_" << slug << "_free(ys_map_t* self) { ys_map_free(self); }\n\n";
+        } else if (is_pool_type(lt)) {
             std::string elem = pool_inner(lt);
             std::string slug = "Pool_" + type_slug(elem);
             std::string ct = map_type(elem);

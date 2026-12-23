@@ -576,3 +576,149 @@ static inline void ys_pool_free(ys_pool_t* p) {
     free(p->free_list);
     memset(p, 0, sizeof(*p));
 }
+
+// Map<K, V>: open-addressing linear-probing hash table (0=empty, 1=live, 2=tombstone).
+typedef uint64_t (*ys_hash_fn)(const void* key);
+typedef bool (*ys_eq_fn)(const void* a, const void* b);
+
+typedef struct ys_map {
+    uint8_t* keys;
+    uint8_t* vals;
+    uint8_t* states;
+    size_t key_size;
+    size_t val_size;
+    size_t len;
+    size_t used;
+    size_t cap;
+    ys_hash_fn hash;
+    ys_eq_fn eq;
+} ys_map_t;
+
+static inline uint64_t ys_hash_u64_mix(uint64_t x) {
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+    return x ^ (x >> 31);
+}
+
+static inline uint64_t ys_hash_i32(const void* k) { return ys_hash_u64_mix((uint64_t)(uint32_t)(*(const int32_t*)k)); }
+static inline bool ys_eq_i32(const void* a, const void* b) { return *(const int32_t*)a == *(const int32_t*)b; }
+static inline uint64_t ys_hash_i64(const void* k) { return ys_hash_u64_mix((uint64_t)(*(const int64_t*)k)); }
+static inline bool ys_eq_i64(const void* a, const void* b) { return *(const int64_t*)a == *(const int64_t*)b; }
+static inline uint64_t ys_hash_str(const void* k) {
+    const ys_string* s = (const ys_string*)k;
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < s->len; ++i) {
+        h ^= (uint8_t)s->data[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+static inline bool ys_eq_str(const void* a, const void* b) {
+    return ys_str_eq(*(const ys_string*)a, *(const ys_string*)b);
+}
+
+static inline ys_map_t ys_map_new(size_t key_size, size_t val_size, ys_hash_fn hash, ys_eq_fn eq) {
+    ys_map_t m;
+    memset(&m, 0, sizeof(m));
+    m.key_size = key_size;
+    m.val_size = val_size;
+    m.hash = hash;
+    m.eq = eq;
+    return m;
+}
+
+static inline void ys_map_grow(ys_map_t* m, size_t new_cap) {
+    uint8_t* ok = m->keys;
+    uint8_t* ov = m->vals;
+    uint8_t* os = m->states;
+    size_t ocap = m->cap;
+    m->keys = (uint8_t*)ys_alloc(new_cap * m->key_size);
+    m->vals = (uint8_t*)ys_alloc(new_cap * m->val_size);
+    m->states = (uint8_t*)calloc(new_cap, 1);
+    if (!m->states) ys_panic("out of memory", NULL, 0);
+    m->cap = new_cap;
+    m->len = 0;
+    m->used = 0;
+    for (size_t i = 0; i < ocap; ++i) {
+        if (os[i] != 1) continue;
+        size_t idx = (size_t)(m->hash(ok + i * m->key_size) % new_cap);
+        while (m->states[idx] == 1) idx = (idx + 1) % new_cap;
+        m->states[idx] = 1;
+        memcpy(m->keys + idx * m->key_size, ok + i * m->key_size, m->key_size);
+        memcpy(m->vals + idx * m->val_size, ov + i * m->val_size, m->val_size);
+        m->len++;
+        m->used++;
+    }
+    free(ok);
+    free(ov);
+    free(os);
+}
+
+static inline void ys_map_insert(ys_map_t* m, const void* key, const void* val) {
+    if (m->cap == 0 || (m->used + 1) * 10 >= m->cap * 7) {
+        ys_map_grow(m, m->cap == 0 ? 16 : m->cap * 2);
+    }
+    size_t idx = (size_t)(m->hash(key) % m->cap);
+    size_t first_tomb = m->cap;
+    while (m->states[idx] != 0) {
+        if (m->states[idx] == 1 && m->eq(m->keys + idx * m->key_size, key)) {
+            memcpy(m->vals + idx * m->val_size, val, m->val_size);
+            return;
+        }
+        if (m->states[idx] == 2 && first_tomb == m->cap) first_tomb = idx;
+        idx = (idx + 1) % m->cap;
+    }
+    size_t dst = (first_tomb != m->cap) ? first_tomb : idx;
+    if (m->states[dst] == 0) m->used++;
+    m->states[dst] = 1;
+    memcpy(m->keys + dst * m->key_size, key, m->key_size);
+    memcpy(m->vals + dst * m->val_size, val, m->val_size);
+    m->len++;
+}
+
+static inline bool ys_map_get(const ys_map_t* m, const void* key, void* out) {
+    if (m->cap == 0) return false;
+    size_t idx = (size_t)(m->hash(key) % m->cap);
+    while (m->states[idx] != 0) {
+        if (m->states[idx] == 1 && m->eq(m->keys + idx * m->key_size, key)) {
+            if (out) memcpy(out, m->vals + idx * m->val_size, m->val_size);
+            return true;
+        }
+        idx = (idx + 1) % m->cap;
+    }
+    return false;
+}
+
+static inline bool ys_map_remove(ys_map_t* m, const void* key) {
+    if (m->cap == 0) return false;
+    size_t idx = (size_t)(m->hash(key) % m->cap);
+    while (m->states[idx] != 0) {
+        if (m->states[idx] == 1 && m->eq(m->keys + idx * m->key_size, key)) {
+            m->states[idx] = 2;
+            m->len--;
+            return true;
+        }
+        idx = (idx + 1) % m->cap;
+    }
+    return false;
+}
+
+static inline size_t ys_map_len(const ys_map_t* m) { return m->len; }
+
+static inline void ys_map_clear(ys_map_t* m) {
+    if (m->states && m->cap > 0) memset(m->states, 0, m->cap);
+    m->len = 0;
+    m->used = 0;
+}
+
+static inline void ys_map_free(ys_map_t* m) {
+    free(m->keys);
+    free(m->vals);
+    free(m->states);
+    m->keys = NULL;
+    m->vals = NULL;
+    m->states = NULL;
+    m->len = 0;
+    m->used = 0;
+    m->cap = 0;
+}

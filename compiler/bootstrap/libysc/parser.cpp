@@ -899,9 +899,14 @@ std::unique_ptr<Expr> Parser::parse_primary() {
     }
     if (t.kind == TokenKind::Ident) {
         advance();
-        if ((t.text == "List" || t.text == "Channel" || t.text == "Pool") && peek().kind == TokenKind::Lt) {
+        if ((t.text == "List" || t.text == "Channel" || t.text == "Pool" || t.text == "Map") &&
+            peek().kind == TokenKind::Lt) {
             advance(); // '<'
             std::string inner = parse_base_type();
+            while (match(TokenKind::Comma)) {
+                inner += ",";
+                inner += parse_base_type();
+            }
             expect(TokenKind::Gt, "'>'");
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Kind::Var;

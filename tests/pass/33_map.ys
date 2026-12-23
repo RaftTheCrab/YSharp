@@ -1,0 +1,31 @@
+// expect_exit: 42
+int main() {
+    Map<string, int> scores = Map<string, int>.new();
+    scores.insert("alice", 20);
+    scores.insert("bob", 10);
+    scores.insert("bob", 22);
+    if scores.len() != 2 || !scores.contains("alice") {
+        return 1;
+    }
+    int a = scores.get("alice") else 0;
+    int b = scores.get("bob") else 0;
+    int missing = scores.get("eve") else -1;
+    if missing != -1 {
+        return 2;
+    }
+    if !scores.remove("alice") || scores.contains("alice") || scores.len() != 1 {
+        return 3;
+    }
+    scores.clear();
+    if scores.len() != 0 {
+        return 4;
+    }
+
+    Map<int, int> nums = Map<int, int>.new();
+    nums.insert(1, 42);
+    int v = nums.get(1) else 0;
+    if v != 42 {
+        return 5;
+    }
+    return a + b;
+}
