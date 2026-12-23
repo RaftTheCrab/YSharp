@@ -48,3 +48,40 @@ static inline int32_t ys_mod_i32(int32_t a, int32_t b, const char* file, int32_t
     if (a == INT32_MIN && b == -1) ys_panic("integer overflow in '%'", file, line);
     return a % b;
 }
+
+static inline int64_t ys_add_i64(int64_t a, int64_t b, const char* file, int32_t line) {
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) {
+        ys_panic("integer overflow in '+'", file, line);
+    }
+    return a + b;
+}
+
+static inline int64_t ys_sub_i64(int64_t a, int64_t b, const char* file, int32_t line) {
+    if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) {
+        ys_panic("integer overflow in '-'", file, line);
+    }
+    return a - b;
+}
+
+static inline int64_t ys_mul_i64(int64_t a, int64_t b, const char* file, int32_t line) {
+    if (a > 0) {
+        if (b > 0 && a > INT64_MAX / b) ys_panic("integer overflow in '*'", file, line);
+        if (b < 0 && b < INT64_MIN / a) ys_panic("integer overflow in '*'", file, line);
+    } else if (a < 0) {
+        if (b > 0 && a < INT64_MIN / b) ys_panic("integer overflow in '*'", file, line);
+        if (b < 0 && a < INT64_MAX / b) ys_panic("integer overflow in '*'", file, line);
+    }
+    return a * b;
+}
+
+static inline int64_t ys_div_i64(int64_t a, int64_t b, const char* file, int32_t line) {
+    if (b == 0) ys_panic("division by zero", file, line);
+    if (a == INT64_MIN && b == -1) ys_panic("integer overflow in '/'", file, line);
+    return a / b;
+}
+
+static inline int64_t ys_mod_i64(int64_t a, int64_t b, const char* file, int32_t line) {
+    if (b == 0) ys_panic("modulo by zero", file, line);
+    if (a == INT64_MIN && b == -1) ys_panic("integer overflow in '%'", file, line);
+    return a % b;
+}

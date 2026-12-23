@@ -12,6 +12,7 @@ namespace ysc {
 enum class TokenKind {
     Ident,
     IntLit,
+    FloatLit,
     KwConst,
     KwCopy,
     KwStruct,

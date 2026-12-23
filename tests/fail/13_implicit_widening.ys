@@ -1,0 +1,6 @@
+// expect_error: E0201
+int main() {
+    int x = 10;
+    float y = x;
+    return 0;
+}

@@ -38,26 +38,51 @@ static std::string type_slug(const std::string& t) {
 static std::string map_type(const std::string& t) {
     if (is_res(t)) return "ys_" + type_slug(t);
     if (!t.empty() && t.back() == '?') return "ys_opt_" + type_slug(t.substr(0, t.size() - 1));
-    if (t == "int") return "int32_t";
+    if (t == "int" || t == "int32") return "int32_t";
+    if (t == "int8") return "int8_t";
+    if (t == "int16") return "int16_t";
+    if (t == "int64") return "int64_t";
+    if (t == "uint8") return "uint8_t";
+    if (t == "uint16") return "uint16_t";
+    if (t == "uint32") return "uint32_t";
+    if (t == "uint64") return "uint64_t";
+    if (t == "usize") return "size_t";
+    if (t == "float" || t == "float32") return "float";
+    if (t == "float64") return "double";
     if (t == "bool") return "bool";
     if (t == "void") return "void";
     return "ys_" + t;
 }
 
-static const char* checked_bin_helper(const std::string& op) {
-    if (op == "+") return "ys_add_i32";
-    if (op == "-") return "ys_sub_i32";
-    if (op == "*") return "ys_mul_i32";
-    if (op == "/") return "ys_div_i32";
-    if (op == "%") return "ys_mod_i32";
+static const char* checked_bin_helper(const std::string& op, const std::string& type) {
+    if (type == "int" || type == "int32" || type.empty()) {
+        if (op == "+") return "ys_add_i32";
+        if (op == "-") return "ys_sub_i32";
+        if (op == "*") return "ys_mul_i32";
+        if (op == "/") return "ys_div_i32";
+        if (op == "%") return "ys_mod_i32";
+    } else if (type == "int64") {
+        if (op == "+") return "ys_add_i64";
+        if (op == "-") return "ys_sub_i64";
+        if (op == "*") return "ys_mul_i64";
+        if (op == "/") return "ys_div_i64";
+        if (op == "%") return "ys_mod_i64";
+    }
     return nullptr;
 }
 
-static const char* checked_assign_helper(const std::string& op) {
-    if (op == "+=") return "ys_add_i32";
-    if (op == "-=") return "ys_sub_i32";
-    if (op == "*=") return "ys_mul_i32";
-    if (op == "/=") return "ys_div_i32";
+static const char* checked_assign_helper(const std::string& op, const std::string& type) {
+    if (type == "int" || type == "int32" || type.empty()) {
+        if (op == "+=") return "ys_add_i32";
+        if (op == "-=") return "ys_sub_i32";
+        if (op == "*=") return "ys_mul_i32";
+        if (op == "/=") return "ys_div_i32";
+    } else if (type == "int64") {
+        if (op == "+=") return "ys_add_i64";
+        if (op == "-=") return "ys_sub_i64";
+        if (op == "*=") return "ys_mul_i64";
+        if (op == "/=") return "ys_div_i64";
+    }
     return nullptr;
 }
 
@@ -104,7 +129,20 @@ static void emit_expr(std::ostringstream& out, const Expr& e, EmitCtx& ctx) {
 static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) {
     switch (e.kind) {
         case Expr::Kind::IntLit:
-            out << e.int_val;
+            if (e.resolved_type == "int64") out << "(int64_t)" << e.int_val;
+            else if (e.resolved_type == "uint64") out << "(uint64_t)" << e.int_val;
+            else if (e.resolved_type == "uint32") out << "(uint32_t)" << e.int_val;
+            else if (e.resolved_type == "usize") out << "(size_t)" << e.int_val;
+            else if (e.resolved_type == "int8" || e.resolved_type == "int16" ||
+                     e.resolved_type == "uint8" || e.resolved_type == "uint16") {
+                out << "(" << map_type(e.resolved_type) << ")" << e.int_val;
+            } else {
+                out << e.int_val;
+            }
+            break;
+        case Expr::Kind::FloatLit:
+            if (e.resolved_type == "float64") out << e.raw_lit;
+            else out << "((float)" << e.raw_lit << ")";
             break;
         case Expr::Kind::BoolLit:
             out << (e.bool_val ? "true" : "false");
@@ -237,19 +275,30 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
             }
             out << " }";
             break;
+        case Expr::Kind::Cast:
+            out << "((" << map_type(e.name) << ")(";
+            emit_expr(out, *e.rhs, ctx);
+            out << "))";
+            break;
         case Expr::Kind::Unary:
+            if (e.op == "-" && (e.resolved_type == "int8" || e.resolved_type == "int16")) {
+                out << "(" << map_type(e.resolved_type) << ")";
+            }
             out << "(" << e.op;
             emit_expr(out, *e.rhs, ctx);
             out << ")";
             break;
         case Expr::Kind::Binary:
-            if (const char* helper = checked_bin_helper(e.op)) {
+            if (const char* helper = checked_bin_helper(e.op, e.resolved_type)) {
                 out << helper << "(";
                 emit_expr(out, *e.lhs, ctx);
                 out << ", ";
                 emit_expr(out, *e.rhs, ctx);
                 out << ", \"" << escape_line_path(e.span.file) << "\", " << e.span.line << ")";
             } else {
+                bool need_cast = (e.resolved_type == "int8" || e.resolved_type == "int16" ||
+                                  e.resolved_type == "uint8" || e.resolved_type == "uint16");
+                if (need_cast) out << "(" << map_type(e.resolved_type) << ")";
                 out << "(";
                 emit_expr(out, *e.lhs, ctx);
                 out << " " << e.op << " ";
@@ -329,10 +378,14 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             } else {
                 lhs = is_mut_param ? ("(*" + s.name + ")") : s.name;
             }
-            if (const char* helper = checked_assign_helper(s.op)) {
+            if (const char* helper = checked_assign_helper(s.op, s.type)) {
                 body << lhs << " = " << helper << "(" << lhs << ", ";
                 emit_expr(body, *s.expr, ctx);
                 body << ", \"" << escape_line_path(s.span.file) << "\", " << s.span.line << ");\n";
+            } else if (s.op != "=") {
+                body << lhs << " " << s.op << " ";
+                emit_expr(body, *s.expr, ctx);
+                body << ";\n";
             } else {
                 body << lhs << " = ";
                 emit_expr(body, *s.expr, ctx);

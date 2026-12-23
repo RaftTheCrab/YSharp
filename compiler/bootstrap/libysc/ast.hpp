@@ -29,11 +29,13 @@ struct FieldInit {
 struct Expr {
     enum class Kind {
         IntLit,
+        FloatLit,
         BoolLit,
         Var,
         Unary,
         Binary,
         Call,
+        Cast,
         FieldAccess,
         StructLit,
         EnumInit,
@@ -47,6 +49,9 @@ struct Expr {
     Kind kind;
     SourceSpan span;
     int64_t int_val = 0;        // IntLit value, or array length populated by sema for Index
+    double float_val = 0.0;     // FloatLit value
+    std::string raw_lit;        // FloatLit source text (without '_') for exact C emission
+    std::string resolved_type;  // resolved numeric type for IntLit/FloatLit/Binary
     bool bool_val = false;
     std::string name;           // var/callee/field/struct/enum name, or inner T for NoneLit/OptElse, or T!E for Try/ResultElse
     std::string variant;        // variant name for EnumInit

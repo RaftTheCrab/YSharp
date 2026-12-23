@@ -1,0 +1,14 @@
+// expect_exit: 42
+int main() {
+    int8 a = 5;
+    uint8 b = 7;
+    int64 big = 10;
+    int32 same = 2;
+    usize idx = 1;
+    float f = 1.5e1;
+    float64 d = 3.0;
+    int32 sum_small = int(a) + int(b);
+    int64 big2 = big + int64(same);
+    int from_f = int(f) + int(d);
+    return sum_small + int(big2) + from_f - int(idx) + 1;
+}

@@ -1,6 +1,7 @@
 #include "parser.hpp"
 
 #include <climits>
+#include <stdexcept>
 
 namespace ysc {
 
@@ -497,6 +498,24 @@ std::unique_ptr<Expr> Parser::parse_postfix() {
 
 std::unique_ptr<Expr> Parser::parse_primary() {
     const Token& t = peek();
+    if (t.kind == TokenKind::FloatLit) {
+        advance();
+        std::string clean;
+        clean.reserve(t.text.size());
+        for (char c : t.text) {
+            if (c != '_') clean += c;
+        }
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::FloatLit;
+        e->span = t.span;
+        e->raw_lit = clean;
+        try {
+            e->float_val = std::stod(clean);
+        } catch (const std::exception&) {
+            diags_.error("E0107", t.span, "float literal out of range");
+        }
+        return e;
+    }
     if (t.kind == TokenKind::IntLit) {
         advance();
         int64_t val = 0;

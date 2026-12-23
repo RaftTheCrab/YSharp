@@ -93,10 +93,31 @@ Token Lexer::read_ident() {
 Token Lexer::read_number() {
     size_t start = pos_;
     SourceSpan span{file_, line_, col_};
+    bool is_float = false;
     while (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_') {
         advance();
     }
-    return {TokenKind::IntLit, src_.substr(start, pos_ - start), span};
+    // Only consume '.' as decimal point when followed by a digit (keep '..' as range token).
+    if (peek() == '.' && std::isdigit(static_cast<unsigned char>(peek(1)))) {
+        is_float = true;
+        advance();
+        while (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_') {
+            advance();
+        }
+    }
+    if (peek() == 'e' || peek() == 'E') {
+        is_float = true;
+        advance();
+        if (peek() == '+' || peek() == '-') advance();
+        size_t exp_start = pos_;
+        while (std::isdigit(static_cast<unsigned char>(peek())) || peek() == '_') {
+            advance();
+        }
+        if (pos_ == exp_start) {
+            diags_.error("E0107", span, "expected exponent digits in float literal");
+        }
+    }
+    return {is_float ? TokenKind::FloatLit : TokenKind::IntLit, src_.substr(start, pos_ - start), span};
 }
 
 std::vector<Token> Lexer::tokenize() {

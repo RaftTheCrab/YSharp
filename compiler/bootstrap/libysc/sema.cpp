@@ -48,6 +48,38 @@ static std::string result_err(const std::string& type) {
     return pos == std::string::npos ? "" : type.substr(pos + 1);
 }
 
+static bool is_signed_int(const std::string& t) {
+    return t == "int" || t == "int8" || t == "int16" || t == "int32" || t == "int64";
+}
+
+static bool is_unsigned_int(const std::string& t) {
+    return t == "uint8" || t == "uint16" || t == "uint32" || t == "uint64" || t == "usize";
+}
+
+static bool is_int_type(const std::string& t) {
+    return is_signed_int(t) || is_unsigned_int(t);
+}
+
+static bool is_float_type(const std::string& t) {
+    return t == "float" || t == "float32" || t == "float64";
+}
+
+static bool is_numeric_type(const std::string& t) {
+    return is_int_type(t) || is_float_type(t);
+}
+
+static std::string canon_type(const std::string& t) {
+    if (is_result(t)) return canon_type(result_ok(t)) + "!" + canon_type(result_err(t));
+    if (is_opt(t)) return canon_type(opt_inner(t)) + "?";
+    if (t == "int32") return "int";
+    if (t == "float32") return "float";
+    return t;
+}
+
+static bool same_type(const std::string& a, const std::string& b) {
+    return canon_type(a) == canon_type(b);
+}
+
 // Root variable name of a place expression (e.g. `p.x` -> `p`).
 static std::string root_place(const Expr& e) {
     if (e.kind == Expr::Kind::Var) return e.name;
@@ -102,7 +134,7 @@ private:
     bool is_copy_type(const std::string& type) const {
         if (is_result(type)) return is_copy_type(result_ok(type)) && is_copy_type(result_err(type));
         if (is_opt(type)) return is_copy_type(opt_inner(type));
-        if (type == "int" || type == "bool") return true;
+        if (is_numeric_type(type) || type == "bool") return true;
         auto it = structs_.find(type);
         if (it != structs_.end()) return it->second->is_copy;
         auto eit = enums_.find(type);
@@ -112,7 +144,7 @@ private:
     bool is_known_type(const std::string& type) const {
         if (is_result(type)) return is_known_type(result_ok(type)) && is_known_type(result_err(type));
         if (is_opt(type)) return is_known_type(opt_inner(type));
-        return type == "int" || type == "bool" || type == "void" ||
+        return is_numeric_type(type) || type == "bool" || type == "void" ||
                structs_.count(type) > 0 || enums_.count(type) > 0;
     }
 
@@ -120,9 +152,9 @@ private:
     // and rejecting unwrapped T? / T!E where T is expected (rule S9, E0202).
     bool check_assignable(Expr& e, const std::string& actual, const std::string& expected,
                           const SourceSpan& span, const char* context) {
-        if (actual.empty() || expected.empty() || actual == expected) return true;
-        if (is_opt(expected) && actual == opt_inner(expected)) {
-            e.wrap_opt_type = actual;
+        if (actual.empty() || expected.empty() || same_type(actual, expected)) return true;
+        if (is_opt(expected) && same_type(actual, opt_inner(expected))) {
+            e.wrap_opt_type = opt_inner(expected);
             return true;
         }
         if (is_result(actual) && !is_result(expected)) {
@@ -327,15 +359,12 @@ private:
                     }
                     s.array_len = v->array_len;
                     std::string it = check_expr(*s.index_expr, "int");
-                    if (!it.empty() && it != "int") {
-                        diags_.error("E0201", s.index_expr->span, "array index must be 'int'");
+                    if (!it.empty() && !is_int_type(it)) {
+                        diags_.error("E0201", s.index_expr->span, "array index must be an integer");
                     }
                     check_static_bounds(*s.index_expr, v->array_len);
                     std::string et = check_expr(*s.expr, v->type);
-                    if (!et.empty() && et != v->type) {
-                        diags_.error("E0201", s.span,
-                                     "type mismatch: expected '" + v->type + "', got '" + et + "'");
-                    }
+                    check_assignable(*s.expr, et, v->type, s.span, "type mismatch");
                     return;
                 }
                 if (!s.field.empty()) {
@@ -347,16 +376,14 @@ private:
                         return;
                     }
                     std::string et = check_expr(*s.expr, f->type);
-                    if (!et.empty() && et != f->type) {
-                        diags_.error("E0201", s.span,
-                                     "type mismatch: expected '" + f->type + "', got '" + et + "'");
-                    }
+                    check_assignable(*s.expr, et, f->type, s.span, "type mismatch");
                     maybe_move_from_expr(*s.expr, f->type);
                     return;
                 }
                 if (s.op != "=") {
                     check_readable(*v, s.name, s.span);
                 }
+                s.type = v->type;
                 std::string et = check_expr(*s.expr, v->type);
                 check_assignable(*s.expr, et, v->type, s.span, "type mismatch");
                 maybe_move_from_expr(*s.expr, v->type);
@@ -550,7 +577,16 @@ private:
 
     std::string check_expr(Expr& e, const std::string& expected) {
         switch (e.kind) {
-            case Expr::Kind::IntLit:  return "int";
+            case Expr::Kind::IntLit: {
+                std::string t = is_int_type(expected) ? expected : "int";
+                e.resolved_type = t;
+                return t;
+            }
+            case Expr::Kind::FloatLit: {
+                std::string t = is_float_type(expected) ? expected : "float";
+                e.resolved_type = t;
+                return t;
+            }
             case Expr::Kind::BoolLit: return "bool";
             case Expr::Kind::NoneLit:
                 if (!is_opt(expected)) {
@@ -642,8 +678,8 @@ private:
                 }
                 e.int_val = v->array_len;
                 std::string it = check_expr(*e.rhs, "int");
-                if (!it.empty() && it != "int") {
-                    diags_.error("E0201", e.rhs->span, "array index must be 'int'");
+                if (!it.empty() && !is_int_type(it)) {
+                    diags_.error("E0201", e.rhs->span, "array index must be an integer");
                 }
                 check_static_bounds(*e.rhs, v->array_len);
                 return v->type;
@@ -695,7 +731,7 @@ private:
                 }
                 for (size_t i = 0; i < e.args.size(); ++i) {
                     std::string at = check_expr(*e.args[i].value, v->payload_types[i]);
-                    if (!at.empty() && at != v->payload_types[i]) {
+                    if (!at.empty() && !same_type(at, v->payload_types[i])) {
                         diags_.error("E0201", e.args[i].value->span,
                                      "payload type mismatch: expected '" + v->payload_types[i] +
                                      "', got '" + at + "'");
@@ -720,7 +756,7 @@ private:
                         continue;
                     }
                     std::string vt = check_expr(*fi.value, f->type);
-                    if (!vt.empty() && vt != f->type) {
+                    if (!vt.empty() && !same_type(vt, f->type)) {
                         diags_.error("E0201", fi.span,
                                      "field '" + fi.name + "' expects '" + f->type + "', got '" + vt + "'");
                     }
@@ -732,43 +768,107 @@ private:
                 }
                 return expected;
             }
+            case Expr::Kind::Cast: {
+                std::string at = check_expr(*e.rhs, "");
+                if (!at.empty() && !is_numeric_type(at)) {
+                    diags_.error("E0201", e.rhs->span,
+                                 "cannot cast non-numeric type '" + at + "' to '" + e.name + "'");
+                }
+                return e.name;
+            }
             case Expr::Kind::Unary: {
-                std::string rt = check_expr(*e.rhs, e.op == "!" ? "bool" : "int");
+                std::string rt = check_expr(*e.rhs, e.op == "!" ? "bool" : expected);
                 if (e.op == "!" && !rt.empty() && rt != "bool") {
                     diags_.error("E0201", e.span, "'!' requires 'bool'");
                 }
-                if (e.op == "-" && !rt.empty() && rt != "int") {
-                    diags_.error("E0201", e.span, "unary '-' requires 'int'");
+                if (e.op == "-" && !rt.empty() && !is_signed_int(rt) && !is_float_type(rt)) {
+                    diags_.error("E0201", e.span,
+                                 "unary '-' requires a signed integer or float, got '" + rt + "'");
                 }
+                e.resolved_type = rt;
                 return rt;
             }
             case Expr::Kind::Binary: {
-                std::string lt = check_expr(*e.lhs, "");
-                std::string rt = check_expr(*e.rhs, "");
+                std::string lt = check_expr(*e.lhs, expected);
+                std::string rt = check_expr(*e.rhs, expected);
                 if (e.op == "&&" || e.op == "||") {
                     if ((!lt.empty() && lt != "bool") || (!rt.empty() && rt != "bool")) {
                         diags_.error("E0201", e.span, "'" + e.op + "' requires 'bool' operands");
                     }
                     return "bool";
                 }
+                // Let an untyped literal adopt the other operand's numeric type.
+                if (e.lhs->kind == Expr::Kind::IntLit && is_int_type(rt)) {
+                    lt = rt;
+                    e.lhs->resolved_type = rt;
+                } else if (e.rhs->kind == Expr::Kind::IntLit && is_int_type(lt)) {
+                    rt = lt;
+                    e.rhs->resolved_type = lt;
+                } else if (e.lhs->kind == Expr::Kind::FloatLit && is_float_type(rt)) {
+                    lt = rt;
+                    e.lhs->resolved_type = rt;
+                } else if (e.rhs->kind == Expr::Kind::FloatLit && is_float_type(lt)) {
+                    rt = lt;
+                    e.rhs->resolved_type = lt;
+                }
                 if (e.op == "==" || e.op == "!=") {
-                    if (!lt.empty() && !rt.empty() && lt != rt) {
+                    if (!lt.empty() && !rt.empty() && !same_type(lt, rt)) {
                         diags_.error("E0201", e.span, "cannot compare '" + lt + "' with '" + rt + "'");
                     }
                     return "bool";
                 }
                 if (e.op == "<" || e.op == "<=" || e.op == ">" || e.op == ">=") {
-                    if ((!lt.empty() && lt != "int") || (!rt.empty() && rt != "int")) {
-                        diags_.error("E0201", e.span, "'" + e.op + "' requires 'int' operands");
+                    if (!lt.empty() && !is_numeric_type(lt)) {
+                        diags_.error("E0201", e.span, "'" + e.op + "' requires numeric operands");
+                    } else if (!lt.empty() && !rt.empty() && !same_type(lt, rt)) {
+                        diags_.error("E0201", e.span,
+                                     "cannot compare '" + lt + "' with '" + rt + "' (cast explicitly)");
                     }
                     return "bool";
                 }
-                if ((!lt.empty() && lt != "int") || (!rt.empty() && rt != "int")) {
-                    diags_.error("E0201", e.span, "'" + e.op + "' requires 'int' operands");
+                if (!lt.empty() && !is_numeric_type(lt)) {
+                    diags_.error("E0201", e.span, "'" + e.op + "' requires numeric operands");
+                    return "";
                 }
-                return "int";
+                if (!rt.empty() && !is_numeric_type(rt)) {
+                    diags_.error("E0201", e.span, "'" + e.op + "' requires numeric operands");
+                    return "";
+                }
+                if (!lt.empty() && !rt.empty() && !same_type(lt, rt)) {
+                    diags_.error("E0201", e.span,
+                                 "mismatched operand types for '" + e.op + "': '" + lt + "' and '" + rt +
+                                 "' (cast explicitly)");
+                    return "";
+                }
+                if (e.op == "%" && is_float_type(lt)) {
+                    diags_.error("E0201", e.span, "'%' is not supported on float types");
+                    return "";
+                }
+                e.resolved_type = lt;
+                return lt;
             }
             case Expr::Kind::Call: {
+                if (is_numeric_type(e.name)) {
+                    if (e.args.size() != 1) {
+                        diags_.error("E0201", e.span,
+                                     "cast to '" + e.name + "' expects exactly 1 argument");
+                        return e.name;
+                    }
+                    if (e.args[0].mode != PassMode::Borrow) {
+                        diags_.error("E0302", e.args[0].span,
+                                     "cast argument cannot use 'mut' or 'take'");
+                    }
+                    std::string at = check_expr(*e.args[0].value, "");
+                    if (!at.empty() && !is_numeric_type(at)) {
+                        diags_.error("E0201", e.args[0].value->span,
+                                     "cannot cast non-numeric type '" + at + "' to '" + e.name + "'");
+                    }
+                    std::string target = e.name;
+                    e.kind = Expr::Kind::Cast;
+                    e.rhs = std::move(e.args[0].value);
+                    e.args.clear();
+                    return target;
+                }
                 auto it = fns_.find(e.name);
                 if (it == fns_.end()) {
                     diags_.error("E0203", e.span, "undefined function '" + e.name + "'");
