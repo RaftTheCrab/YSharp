@@ -1,0 +1,40 @@
+// Pure simulation math and validation helpers (module with pub API + private helpers).
+
+int clamp_non_neg(int v) {
+    if v < 0 {
+        return 0;
+    }
+    return v;
+}
+
+int bonus_points(int base, int extra) {
+    return base + extra * 2;
+}
+
+pub int apply_energy_cost(int current, int cost) {
+    return clamp_non_neg(current - cost);
+}
+
+pub int compute_work_score(int effort) {
+    return effort * 10;
+}
+
+pub int compute_boost_gain(int bonus) {
+    return bonus_points(5, bonus);
+}
+
+pub int compute_wave_checksum(int start, int count) {
+    int acc = 0;
+    for i in start..(start + count) {
+        acc += (i * 3 + 1);
+    }
+    return acc;
+}
+
+pub int clamped_heal(int hp, int amount, int cap) {
+    int next = hp + amount;
+    if next > cap {
+        return cap;
+    }
+    return next;
+}

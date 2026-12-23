@@ -1,0 +1,269 @@
+// End-to-end Y# benchmark: Mini Task & Entity Simulator.
+import sim_math as sm;
+import c "sim_native.h" as native;
+
+const int MAX_ENTITIES = 4;
+const int MAX_HP = 100;
+
+copy enum TaskKind {
+    Work(int effort),
+    Heal(int amount),
+    Boost(int bonus),
+    Idle,
+}
+
+copy enum SimError {
+    InvalidEffort,
+    NegativeHeal,
+    OutOfEnergy,
+}
+
+struct Entity {
+    int id;
+    string name;
+    int hp;
+    int energy;
+    int score;
+    int tasks_done;
+}
+
+copy struct Metric {
+    int id;
+    int value;
+}
+
+copy struct Pair<T> {
+    T first;
+    T second;
+}
+
+interface Ordered {
+    bool less_than(Self other);
+}
+
+impl Ordered for int {
+    bool less_than(int other) {
+        return self < other;
+    }
+}
+
+impl Ordered for Metric {
+    bool less_than(Metric other) {
+        return self.value < other.value;
+    }
+}
+
+T max_ordered<T: Ordered>(T a, T b) {
+    if a.less_than(b) {
+        return b;
+    }
+    return a;
+}
+
+int ! SimError apply_task(mut Entity e, TaskKind task) {
+    match task {
+        Work(effort) => {
+            if effort <= 0 {
+                fail SimError.InvalidEffort;
+            }
+            if e.energy < effort {
+                fail SimError.OutOfEnergy;
+            }
+            e.energy = sm.apply_energy_cost(e.energy, effort);
+            e.score += sm.compute_work_score(effort);
+            e.tasks_done += 1;
+            return e.score;
+        }
+        Heal(amount) => {
+            if amount <= 0 {
+                fail SimError.NegativeHeal;
+            }
+            e.hp = sm.clamped_heal(e.hp, amount, MAX_HP);
+            e.tasks_done += 1;
+            return e.hp;
+        }
+        Boost(bonus) => {
+            int gained = sm.compute_boost_gain(bonus);
+            e.energy += gained;
+            e.score += gained;
+            e.tasks_done += 1;
+            return gained;
+        }
+        Idle => {
+            e.energy += 2;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+int ! SimError run_standard_shift(mut Entity e, int work_effort, int heal_amt) {
+    int s1 = try apply_task(mut e, TaskKind.Work(work_effort));
+    int h1 = try apply_task(mut e, TaskKind.Heal(heal_amt));
+    int b1 = try apply_task(mut e, TaskKind.Boost(3));
+    return s1 + h1 + b1;
+}
+
+int wave_worker(int start, int count) {
+    return sm.compute_wave_checksum(start, count);
+}
+
+int main() {
+    println("=== Y# Mini Task & Entity Simulator ===");
+
+    // 1. Arena-backed working lists
+    Arena scratch = Arena.new(4096);
+    List<int> tick_deltas = List<int>.in(mut scratch);
+    for i in 0..MAX_ENTITIES {
+        tick_deltas.push((i + 1) * 5);
+    }
+
+    // Mutate arena-backed list via `for mut`
+    for mut d in tick_deltas {
+        d += 2;
+    }
+
+    int delta_sum = 0;
+    for d in tick_deltas {
+        delta_sum += d;
+    }
+    // Expected: (7 + 12 + 17 + 22) = 58
+    if delta_sum != 58 {
+        eprint("FAIL: delta_sum mismatch\n");
+        return 1;
+    }
+    println("arena_delta_sum_ok");
+
+    // 2. Heap-backed entity roster (move-only struct containing string)
+    List<Entity> entities = List<Entity>.new();
+    Entity alpha = {
+        id: 1,
+        name: "Alpha",
+        hp: 70,
+        energy: 40,
+        score: 0,
+        tasks_done: 0,
+    };
+    Entity beta = {
+        id: 2,
+        name: "Beta",
+        hp: 55,
+        energy: 25,
+        score: 0,
+        tasks_done: 0,
+    };
+    entities.push(take alpha);
+    entities.push(take beta);
+
+    // 3. Apply fallible tasks with `for mut`, `try`, and `else`
+    int shift_ok = 0;
+    int err_count = 0;
+    for mut e in entities {
+        int res = run_standard_shift(mut e, 10, 15) else -1;
+        if res < 0 {
+            err_count += 1;
+        } else {
+            shift_ok += 1;
+        }
+    }
+    if shift_ok != 2 || err_count != 0 {
+        eprint("FAIL: shift execution mismatch\n");
+        return 2;
+    }
+
+    // Trigger expected error paths via `else`
+    Entity probe = {
+        id: 99,
+        name: "Probe",
+        hp: 50,
+        energy: 5,
+        score: 0,
+        tasks_done: 0,
+    };
+    int bad_effort = apply_task(mut probe, TaskKind.Work(0)) else -10;
+    int bad_heal = apply_task(mut probe, TaskKind.Heal(-4)) else -20;
+    int no_energy = apply_task(mut probe, TaskKind.Work(99)) else -30;
+    int idle_res = apply_task(mut probe, TaskKind.Idle) else -99;
+    if bad_effort != -10 || bad_heal != -20 || no_energy != -30 || idle_res != 0 {
+        eprint("FAIL: error handling mismatch\n");
+        return 3;
+    }
+    println("tasks_and_errors_ok");
+
+    // 4. Generic struct + generic function with interface constraint
+    Metric m1 = { id: 1, value: entities[0].score };
+    Metric m2 = { id: 2, value: entities[1].score };
+    Pair<int> bounds = { first: 10, second: 111 };
+    Metric best = max_ordered(m1, m2);
+    int top_bound = max_ordered(bounds.first, bounds.second);
+    if best.value != 111 || top_bound != 111 {
+        eprint("FAIL: generics/interface mismatch\n");
+        return 4;
+    }
+    println("generics_interface_ok");
+
+    // 5. Optional C interop inside `unsafe`
+    int scaled = 0;
+    unsafe {
+        int raw = best.value * native.YS_SIM_SCALE;
+        scaled = native.ys_sim_clamp(raw, 0, 200);
+    }
+    if scaled != 200 {
+        eprint("FAIL: native C clamp mismatch\n");
+        return 5;
+    }
+    println("c_interop_ok");
+
+    // 6. Concurrency: spawn/Task<T> + Channel<T>
+    Task<int> t1 = spawn wave_worker(0, 5);
+    Task<int> t2 = spawn wave_worker(5, 5);
+    int w1 = t1.wait();
+    int w2 = t2.wait();
+    // 0..5: 1+4+7+10+13 = 35; 5..10: 16+19+22+25+28 = 110
+    if w1 != 35 || w2 != 110 {
+        eprint("FAIL: wave checksum mismatch\n");
+        return 6;
+    }
+
+    Channel<int> ch = Channel<int>.bounded(4);
+    if !ch.send(w1) || !ch.send(w2) {
+        eprint("FAIL: channel send failed\n");
+        return 7;
+    }
+    int c1 = ch.try_recv() else -1;
+    int c2 = ch.recv() else -1;
+    ch.close();
+    if ch.send(1) {
+        eprint("FAIL: send after close should fail\n");
+        return 8;
+    }
+    if c1 + c2 != 145 {
+        eprint("FAIL: channel totals mismatch\n");
+        return 9;
+    }
+    println("concurrency_ok");
+
+    // 7. Read-only `for` summary
+    int total_tasks = 0;
+    for e in entities {
+        total_tasks += e.tasks_done;
+    }
+    if total_tasks != 6 {
+        eprint("FAIL: total_tasks mismatch\n");
+        return 10;
+    }
+
+    print("total_tasks=");
+    println(total_tasks);
+    print("best_score=");
+    println(best.value);
+    print("checksum=");
+    println(c1 + c2);
+    print("clamped_scaled=");
+    println(scaled);
+    println("ALL CHECKS PASSED");
+
+    entities.free();
+    scratch.free();
+    return 0;
+}
