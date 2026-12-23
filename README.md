@@ -33,7 +33,7 @@ python tools\ysharp.py {check,build,run,format,lsp,test,explain,catalog-check}
 - Emitted error codes: `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0308`, `E0401`–`E0402`, `E0501`–`E0502`, `E0601`–`E0603`.
 
 **Remaining / not yet implemented:**
-- Full C header preprocessing (`cl /EP`), and LSP stages 3–5 (completion, rename, inlay hints).
+- Full C header preprocessing (`cl /EP`), and LSP rename / inlay hints.
 
 ## Quick look
 ```

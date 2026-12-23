@@ -129,6 +129,35 @@ def index_symbols(text: str) -> dict[str, tuple[int, int, str]]:
     return syms
 
 
+KEYWORDS = [
+    "const", "copy", "struct", "enum", "interface", "impl", "for", "in",
+    "while", "if", "else", "match", "return", "fail", "try", "break",
+    "continue", "mut", "take", "unsafe", "ptr", "pub", "import", "spawn",
+    "true", "false", "none", "int", "int8", "int16", "int32", "int64",
+    "uint8", "uint16", "uint32", "uint64", "usize", "float", "float32",
+    "float64", "bool", "string", "void", "Arena", "List", "Task", "Channel",
+]
+
+
+def find_references(uri: str, text: str, sym: str) -> list[dict]:
+    if not sym:
+        return []
+    pat = re.compile(rf"\b{re.escape(sym)}\b")
+    refs: list[dict] = []
+    for line_idx, line in enumerate(text.splitlines()):
+        for m in pat.finditer(line):
+            refs.append(
+                {
+                    "uri": uri,
+                    "range": {
+                        "start": {"line": line_idx, "character": m.start()},
+                        "end": {"line": line_idx, "character": m.end()},
+                    },
+                }
+            )
+    return refs
+
+
 def publish_diagnostics(uri: str, text: str) -> None:
     send_message(
         {
@@ -159,8 +188,10 @@ def main() -> int:
                             "textDocumentSync": 1,
                             "hoverProvider": True,
                             "definitionProvider": True,
+                            "completionProvider": {"triggerCharacters": ["."]},
+                            "referencesProvider": True,
                         },
-                        "serverInfo": {"name": "yslsp", "version": "0.2.0"},
+                        "serverInfo": {"name": "yslsp", "version": "0.3.0"},
                     },
                 }
             )
@@ -233,6 +264,29 @@ def main() -> int:
                 )
             else:
                 send_message({"jsonrpc": "2.0", "id": msg_id, "result": None})
+        elif method == "textDocument/completion":
+            td = params.get("textDocument", {})
+            uri = td.get("uri", "")
+            pos = params.get("position", {})
+            text = buffers.get(uri, "")
+            prefix = word_at(text, int(pos.get("line", 0)), max(0, int(pos.get("character", 0)) - 1))
+            items: list[dict] = []
+            seen: set[str] = set()
+            for name, (_, _, decl) in index_symbols(text).items():
+                if not prefix or name.startswith(prefix):
+                    items.append({"label": name, "kind": 6, "detail": decl})
+                    seen.add(name)
+            for kw in KEYWORDS:
+                if kw not in seen and (not prefix or kw.startswith(prefix)):
+                    items.append({"label": kw, "kind": 14})
+            send_message({"jsonrpc": "2.0", "id": msg_id, "result": items})
+        elif method == "textDocument/references":
+            td = params.get("textDocument", {})
+            uri = td.get("uri", "")
+            pos = params.get("position", {})
+            text = buffers.get(uri, "")
+            sym = word_at(text, int(pos.get("line", 0)), int(pos.get("character", 0)))
+            send_message({"jsonrpc": "2.0", "id": msg_id, "result": find_references(uri, text, sym)})
         elif method == "shutdown":
             send_message({"jsonrpc": "2.0", "id": msg_id, "result": None})
         elif method == "exit":
