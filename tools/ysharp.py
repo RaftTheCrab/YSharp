@@ -81,6 +81,10 @@ def cmd_format(args: argparse.Namespace) -> int:
     return subprocess.run(cmd, cwd=ROOT).returncode
 
 
+def cmd_lsp(_: argparse.Namespace) -> int:
+    return subprocess.run([sys.executable, str(ROOT / "tools" / "yslsp.py")], cwd=ROOT).returncode
+
+
 def cmd_test(_: argparse.Namespace) -> int:
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "test.py")], cwd=ROOT).returncode
 
@@ -143,6 +147,9 @@ def main() -> int:
     p_fmt.add_argument("--check", action="store_true")
     p_fmt.add_argument("paths", nargs="+")
     p_fmt.set_defaults(func=cmd_format)
+
+    p_lsp = sub.add_parser("lsp", help="Run the minimal Y# stdio LSP server (diagnostics)")
+    p_lsp.set_defaults(func=cmd_lsp)
 
     p_test = sub.add_parser("test", help="Run the full Y# pass/fail test suite")
     p_test.set_defaults(func=cmd_test)

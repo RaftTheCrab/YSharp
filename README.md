@@ -19,7 +19,7 @@ python scripts\test.py
 `scripts\build.bat` produces `build\ysc.exe` (`/std:c++20 /W4`). Use it directly with:
 ```bat
 build\ysc.exe <input.ys> [-o <out.c>] [--json] [-h|--help]
-python tools\ysharp.py {check,build,run,format,test,explain,catalog-check}
+python tools\ysharp.py {check,build,run,format,lsp,test,explain,catalog-check}
 ```
 
 ## Current implementation status
@@ -33,7 +33,7 @@ python tools\ysharp.py {check,build,run,format,test,explain,catalog-check}
 - Emitted error codes: `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0308`, `E0401`–`E0402`, `E0501`–`E0502`, `E0601`–`E0603`.
 
 **Remaining / not yet implemented:**
-- Generic `interface` constraints, full C header preprocessing (`cl /EP`), and LSP.
+- Generic `interface` constraints, full C header preprocessing (`cl /EP`), and LSP stages 2–5 (hover, go-to-definition, completion, rename).
 
 ## Quick look
 ```

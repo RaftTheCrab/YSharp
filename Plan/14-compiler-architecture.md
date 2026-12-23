@@ -94,4 +94,4 @@ The planned layout in section 1 is the long-term target. Today, the working boot
 - `runtime/include/ys_runtime.h`: C17 runtime (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `<math.h>`, `ys_string`, `ys_arena_t`, `ys_list_t`).
 - `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (29 pass + 48 fail = 77 passing tests).
 - **Emitted error codes:** `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0308`, `E0401`–`E0402`, `E0501`–`E0502`, `E0601`–`E0603`.
-- **Not yet implemented:** separate `safety.cpp` / `ir.cpp` passes, generic `interface` constraints, full C header preprocessing (`cl /EP`), and LSP. (`errors/catalog.toml`, `tools/ysfmt.py`, `tools/ysharp.py`, `Task<T>`, and `Channel<T>` are in place.)
+- **Not yet implemented:** separate `safety.cpp` / `ir.cpp` passes, generic `interface` constraints, full C header preprocessing (`cl /EP`), and LSP stages 2–5. (`errors/catalog.toml`, `tools/ysfmt.py`, `tools/yslsp.py` Stage 1, `tools/ysharp.py`, `Task<T>`, and `Channel<T>` are in place.)
