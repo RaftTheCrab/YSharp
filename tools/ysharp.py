@@ -73,6 +73,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     return subprocess.run([str(out_exe)], cwd=ROOT).returncode
 
 
+def cmd_format(args: argparse.Namespace) -> int:
+    cmd = [sys.executable, str(ROOT / "tools" / "ysfmt.py")]
+    if args.check:
+        cmd.append("--check")
+    cmd.extend(args.paths)
+    return subprocess.run(cmd, cwd=ROOT).returncode
+
+
 def cmd_test(_: argparse.Namespace) -> int:
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "test.py")], cwd=ROOT).returncode
 
@@ -130,6 +138,11 @@ def main() -> int:
     p_run = sub.add_parser("run", help="Compile and run a .ys file")
     p_run.add_argument("file")
     p_run.set_defaults(func=cmd_run)
+
+    p_fmt = sub.add_parser("format", help="Format .ys files (4-space indent, --check for CI)")
+    p_fmt.add_argument("--check", action="store_true")
+    p_fmt.add_argument("paths", nargs="+")
+    p_fmt.set_defaults(func=cmd_format)
 
     p_test = sub.add_parser("test", help="Run the full Y# pass/fail test suite")
     p_test.set_defaults(func=cmd_test)
