@@ -2489,18 +2489,21 @@ private:
         if (recv_type == "string" || recv_type == "str") {
             e.resolved_type = "string";
             e.int_val = static_cast<int64_t>(PassMode::Borrow);
-            if (e.name == "len" || e.name == "is_empty") {
+            if (e.name == "len" || e.name == "is_empty" || e.name == "clone") {
                 if (!e.args.empty()) {
                     diags_.error("E0203", e.span, "string." + e.name + "() takes no arguments");
                     for (auto& a : e.args) check_expr(*a.value, "");
                 }
-                return e.name == "len" ? "usize" : "bool";
+                if (e.name == "len") return "usize";
+                return e.name == "is_empty" ? "bool" : "string";
             }
-            if (e.name == "equals") {
+            if (e.name == "equals" || e.name == "starts_with" || e.name == "contains" ||
+                e.name == "concat") {
+                std::string ret = (e.name == "concat") ? "string" : "bool";
                 if (e.args.size() != 1) {
-                    diags_.error("E0203", e.span, "string.equals() takes exactly 1 argument");
+                    diags_.error("E0203", e.span, "string." + e.name + "() takes exactly 1 argument");
                     for (auto& a : e.args) check_expr(*a.value, "");
-                    return "bool";
+                    return ret;
                 }
                 if (e.args[0].mode != PassMode::Borrow) {
                     diags_.error("E0302", e.args[0].span,
@@ -2510,9 +2513,9 @@ private:
                 std::string at = check_expr(*e.args[0].value, "string");
                 if (!at.empty() && canon_type(at) != "string") {
                     diags_.error("E0201", e.args[0].value->span,
-                                 "string.equals() expects 'string', got '" + at + "'");
+                                 "string." + e.name + "() expects 'string', got '" + at + "'");
                 }
-                return "bool";
+                return ret;
             }
             diags_.error("E0203", e.span, "type 'string' has no method '" + e.name + "'");
             return "";

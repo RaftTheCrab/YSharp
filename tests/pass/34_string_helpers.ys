@@ -1,0 +1,20 @@
+// expect_exit: 42
+int main() {
+    string a = "hello, ";
+    string b = "world";
+    string joined = a.concat(b);
+    if !joined.equals("hello, world") {
+        return 1;
+    }
+    if !joined.starts_with("hello") || joined.starts_with("world") {
+        return 2;
+    }
+    if !joined.contains("lo, wo") || joined.contains("xyz") {
+        return 3;
+    }
+    string copy_s = joined.clone();
+    if !copy_s.equals("hello, world") || copy_s.len() != 12 {
+        return 4;
+    }
+    return 42;
+}

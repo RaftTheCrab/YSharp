@@ -2,7 +2,7 @@
 
 A general-purpose, compiled, low-level programming language with **C-style syntax, safety by default, no lifetime annotations, and AI-friendly tooling**.
 
-> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (86/86 tests passing: 33 pass, 53 fail).
+> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (87/87 tests passing: 34 pass, 53 fail).
 
 ## Why Y#?
 - **Familiar, simple syntax:** C-style code, braces required, no preprocessor, no macros, no implicit conversions.
@@ -26,7 +26,7 @@ python tools\ysharp.py {check,build,run,format,lsp,inspect,ai-guide,test,explain
 **Implemented in `ysc` (`compiler/bootstrap/`):**
 - Core types & values: `int` (`int32`), `int8`–`int64`, `uint8`–`uint64`, `usize`, `float` (`float32`), `float64`, `bool`, `string`/`str`, `void`, `const` locals & globals, explicit casts, `print`/`println`/`eprint`, float `%` (`fmodf`/`fmod`).
 - Control flow & functions: functions, calls, `if`/`else`, `while`, `for i in a..b`, `break`, `continue`, arithmetic/comparison/logical ops, compound assignments.
-- Data & methods: `struct`/`copy struct`, tagged `enum`/`copy enum`, user-defined generic structs & functions with monomorphization (`Pair<T>`, `Tuple2<A, B>`, `max_val<T>`), `interface` declarations & generic bounds (`<T: Ordered>`, `impl Iface for Type`), exhaustive `match`, `impl` methods (`self`, `mut self`, `take self`), associated functions (`Type.fn(...)`), string methods (`len`, `is_empty`, `equals`).
+- Data & methods: `struct`/`copy struct`, tagged `enum`/`copy enum`, user-defined generic structs & functions with monomorphization (`Pair<T>`, `Tuple2<A, B>`, `max_val<T>`), `interface` declarations & generic bounds (`<T: Ordered>`, `impl Iface for Type`), exhaustive `match`, `impl` methods (`self`, `mut self`, `take self`), associated functions (`Type.fn(...)`), string methods (`len`, `is_empty`, `equals`, `concat`, `starts_with`, `contains`, `clone`).
 - Collections & memory: fixed arrays `T[N]` with static/runtime bounds checks, `Arena`, `List<T>` (`new`, `in`, `push`, `pop`, `get`, `set`, `len`, `is_empty`, `clear`, `free`), `List<T>` indexing with runtime bounds trap, `Pool<T>`/`Handle<T>` generational handles (`new`, `insert`, `get`, `remove`, `len`, `free`), `Map<K, V>` hash table (`int`/`int64`/`string` keys; `new`, `insert`, `get`, `contains`, `remove`, `len`, `clear`, `free`), `for x in list` / `for mut x in list` (with active-loop borrow/mutation rejection via `E0303`), `Arena`/list borrow-duration tracking (`E0303` after `reset`/`free` or returning a local arena-backed list), and automatic scope-exit cleanup for `Arena`/`List<T>`/`Channel<T>`/`Pool<T>`/`Map<K, V>`.
 - Safety, errors, concurrency & interop: optionals `T?`, results `T ! E` (`fail`, `try`, `else`), definite initialization (`E0304`), move tracking (`E0301`), call-site `mut`/`take` (`E0302`), call-site exclusivity (`E0303`), escaping local address checks (`E0306`), `const` global & reassignment checks (`E0307`, `E0308`), `spawn`/`Task<T>` and `Channel<T>` with `Send` checking (`E0305`), `ptr<T>` + `unsafe` (`E0501`), bootstrap `import c` (`E0502` outside `unsafe`), and Y# modules (`import mod [as alias];`, `pub`, `E0601`–`E0603`).
 - Runtime header: `runtime/include/ys_runtime.h` (C17: `ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `<math.h>`, `ys_string`, `ys_arena_t`, `ys_list_t`, `ys_task_t`, `ys_channel_t`).

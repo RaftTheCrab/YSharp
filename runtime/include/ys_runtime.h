@@ -107,6 +107,47 @@ static inline size_t ys_string_len(ys_string s) { return s.len; }
 static inline bool ys_string_is_empty(ys_string s) { return s.len == 0; }
 static inline bool ys_string_equals(ys_string a, ys_string b) { return ys_str_eq(a, b); }
 
+static inline bool ys_string_starts_with(ys_string s, ys_string prefix) {
+    if (prefix.len > s.len) return false;
+    return prefix.len == 0 || memcmp(s.data, prefix.data, prefix.len) == 0;
+}
+
+static inline bool ys_string_contains(ys_string s, ys_string needle) {
+    if (needle.len == 0) return true;
+    if (needle.len > s.len) return false;
+    for (size_t i = 0; i <= s.len - needle.len; ++i) {
+        if (memcmp(s.data + i, needle.data, needle.len) == 0) return true;
+    }
+    return false;
+}
+
+static inline ys_string ys_string_clone(ys_string s) {
+    size_t cap = s.len ? s.len : 1;
+    char* buf = (char*)malloc(cap);
+    if (!buf) ys_panic("out of memory", NULL, 0);
+    if (s.len > 0) memcpy(buf, s.data, s.len);
+    ys_string out = { .data = buf, .len = s.len, .cap = cap };
+    return out;
+}
+
+static inline ys_string ys_string_concat(ys_string a, ys_string b) {
+    size_t total = a.len + b.len;
+    size_t cap = total ? total : 1;
+    char* buf = (char*)malloc(cap);
+    if (!buf) ys_panic("out of memory", NULL, 0);
+    if (a.len > 0) memcpy(buf, a.data, a.len);
+    if (b.len > 0) memcpy(buf + a.len, b.data, b.len);
+    ys_string out = { .data = buf, .len = total, .cap = cap };
+    return out;
+}
+
+static inline void ys_string_free(ys_string* s) {
+    if (s->cap > 0 && s->data) free((void*)s->data);
+    s->data = NULL;
+    s->len = 0;
+    s->cap = 0;
+}
+
 static inline void ys_print_str(ys_string s) {
     if (s.len > 0) fwrite(s.data, 1, s.len, stdout);
 }
