@@ -41,15 +41,18 @@ struct Expr {
         Index,
         NoneLit,
         OptElse,
+        Try,
     };
 
     Kind kind;
     SourceSpan span;
     int64_t int_val = 0;        // IntLit value, or array length populated by sema for Index
     bool bool_val = false;
-    std::string name;           // var/callee/field/struct/enum name, or inner T for NoneLit/OptElse
+    std::string name;           // var/callee/field/struct/enum name, or inner T for NoneLit/OptElse, or T!E for Try/ResultElse
     std::string variant;        // variant name for EnumInit
+    std::string err_binding;    // non-empty for `res else |e| fallback`
     std::string wrap_opt_type;  // non-empty when sema wraps a T expr into T?
+    std::string wrap_res_type;  // non-empty when sema wraps a T expr into T!E (stores full "T!E")
     std::string op;
     std::unique_ptr<Expr> lhs;
     std::unique_ptr<Expr> rhs;
@@ -67,7 +70,7 @@ struct MatchArm {
 };
 
 struct Stmt {
-    enum class Kind { VarDecl, Assign, If, While, ForRange, Match, Return, Break, Continue, ExprStmt };
+    enum class Kind { VarDecl, Assign, If, While, ForRange, Match, Return, Fail, Break, Continue, ExprStmt };
 
     Kind kind;
     SourceSpan span;

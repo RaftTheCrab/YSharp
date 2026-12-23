@@ -23,9 +23,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - Tagged `enum` / `copy enum` with payload and unit variants, and exhaustive `match` (`S10`, `E0401`).
   - Fixed arrays `T[N]`, array literals, static bounds checking (`S8`, `E0402`), and runtime bounds traps via `ys_bounds_check`.
   - Optionals `T?`, `none`, `expr else fallback`, `if opt |val|`, implicit `T` → `T?` wrapping, and unchecked optional rejection (`S9`, `E0202`).
+  - Fallible results `T ! E` (including `void ! E`), `fail`, `try` propagation, `expr else [|e|] fallback` (lazy evaluation via pre-statement hoisting), and unchecked result rejection (`S9`, `E0202`).
   - Ownership & borrowing checks: move tracking with conservative branch merge (`S2`/`S4`, `E0301`), call-site `mut`/`take` symmetry (`S3`, `E0302`), call-site exclusivity (`S5`, `E0303`), definite initialization (`S1`, `E0304`), and `const` reassignment checks (`E0308`).
 - C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32` arithmetic helpers).
-- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (19 passing tests: 9 `tests/pass/`, 10 `tests/fail/`).
+- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (22 passing tests: 10 `tests/pass/`, 12 `tests/fail/`).
 
 ### Fixed
 - Synced plan documents: resolved license/versioning status in `Plan/11-risks-and-first-steps.md`, added `access`/`fail`/`test` to keywords in `Plan/13-v1-language-spec.md`, and aligned allocation wording in `Plan/01-goal-and-principles.md`.

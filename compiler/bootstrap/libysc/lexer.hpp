@@ -20,6 +20,8 @@ enum class TokenKind {
     KwMut,
     KwTake,
     KwReturn,
+    KwFail,
+    KwTry,
     KwIf,
     KwElse,
     KwWhile,

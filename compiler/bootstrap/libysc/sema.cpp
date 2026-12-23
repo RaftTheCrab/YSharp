@@ -34,6 +34,20 @@ static std::string opt_inner(const std::string& type) {
     return is_opt(type) ? type.substr(0, type.size() - 1) : type;
 }
 
+static bool is_result(const std::string& type) {
+    return type.find('!') != std::string::npos;
+}
+
+static std::string result_ok(const std::string& type) {
+    size_t pos = type.find('!');
+    return pos == std::string::npos ? type : type.substr(0, pos);
+}
+
+static std::string result_err(const std::string& type) {
+    size_t pos = type.find('!');
+    return pos == std::string::npos ? "" : type.substr(pos + 1);
+}
+
 // Root variable name of a place expression (e.g. `p.x` -> `p`).
 static std::string root_place(const Expr& e) {
     if (e.kind == Expr::Kind::Var) return e.name;
@@ -86,6 +100,7 @@ public:
 
 private:
     bool is_copy_type(const std::string& type) const {
+        if (is_result(type)) return is_copy_type(result_ok(type)) && is_copy_type(result_err(type));
         if (is_opt(type)) return is_copy_type(opt_inner(type));
         if (type == "int" || type == "bool") return true;
         auto it = structs_.find(type);
@@ -95,19 +110,26 @@ private:
     }
 
     bool is_known_type(const std::string& type) const {
+        if (is_result(type)) return is_known_type(result_ok(type)) && is_known_type(result_err(type));
         if (is_opt(type)) return is_known_type(opt_inner(type));
         return type == "int" || type == "bool" || type == "void" ||
                structs_.count(type) > 0 || enums_.count(type) > 0;
     }
 
     // Checks compatibility against expected type, tagging implicit T -> T? wrapping
-    // and rejecting unwrapped T? where T is expected (rule S9, E0202).
+    // and rejecting unwrapped T? / T!E where T is expected (rule S9, E0202).
     bool check_assignable(Expr& e, const std::string& actual, const std::string& expected,
                           const SourceSpan& span, const char* context) {
         if (actual.empty() || expected.empty() || actual == expected) return true;
         if (is_opt(expected) && actual == opt_inner(expected)) {
             e.wrap_opt_type = actual;
             return true;
+        }
+        if (is_result(actual) && !is_result(expected)) {
+            diags_.error("E0202", span,
+                         std::string("fallible type '") + actual +
+                         "' must be handled with 'try' or 'else' before use");
+            return false;
         }
         if (is_opt(actual) && !is_opt(expected)) {
             diags_.error("E0202", span,
@@ -230,6 +252,9 @@ private:
     }
 
     void check_fn(FnDecl& fn) {
+        if (!is_known_type(fn.return_type)) {
+            diags_.error("E0203", fn.span, "unknown return type '" + fn.return_type + "'");
+        }
         current_ret_ = fn.return_type;
         push_scope();
         for (const auto& p : fn.params) {
@@ -474,6 +499,21 @@ private:
                 break;
             }
             case Stmt::Kind::Return: {
+                if (is_result(current_ret_)) {
+                    std::string ok_t = result_ok(current_ret_);
+                    if (!s.expr) {
+                        if (ok_t != "void") {
+                            diags_.error("E0201", s.span, "missing return value for '" + current_ret_ + "'");
+                        }
+                        return;
+                    }
+                    std::string et = check_expr(*s.expr, ok_t);
+                    if (check_assignable(*s.expr, et, ok_t, s.span, "return type mismatch")) {
+                        s.expr->wrap_res_type = current_ret_;
+                        maybe_move_from_expr(*s.expr, ok_t);
+                    }
+                    return;
+                }
                 if (!s.expr) {
                     if (current_ret_ != "void") {
                         diags_.error("E0201", s.span, "missing return value for '" + current_ret_ + "'");
@@ -483,6 +523,20 @@ private:
                 std::string et = check_expr(*s.expr, current_ret_);
                 check_assignable(*s.expr, et, current_ret_, s.span, "return type mismatch");
                 maybe_move_from_expr(*s.expr, current_ret_);
+                break;
+            }
+            case Stmt::Kind::Fail: {
+                if (!is_result(current_ret_)) {
+                    diags_.error("E0201", s.span,
+                                 "'fail' requires enclosing function to return a fallible type 'T ! E'");
+                    if (s.expr) check_expr(*s.expr, "");
+                    return;
+                }
+                std::string err_t = result_err(current_ret_);
+                s.type = current_ret_;
+                std::string et = check_expr(*s.expr, err_t);
+                check_assignable(*s.expr, et, err_t, s.span, "fail error type mismatch");
+                maybe_move_from_expr(*s.expr, err_t);
                 break;
             }
             case Stmt::Kind::Break:
@@ -507,16 +561,57 @@ private:
                 return expected;
             case Expr::Kind::OptElse: {
                 std::string lt = check_expr(*e.lhs, "");
+                if (is_result(lt)) {
+                    std::string ok_t = result_ok(lt);
+                    std::string err_t = result_err(lt);
+                    e.name = lt;
+                    if (!e.err_binding.empty()) push_scope();
+                    if (!e.err_binding.empty()) {
+                        declare(e.err_binding, {err_t, true, InitState::Init});
+                    }
+                    std::string rt = check_expr(*e.rhs, ok_t);
+                    check_assignable(*e.rhs, rt, ok_t, e.rhs->span, "fallback type mismatch");
+                    if (!e.err_binding.empty()) pop_scope();
+                    return ok_t;
+                }
                 if (!lt.empty() && !is_opt(lt)) {
                     diags_.error("E0201", e.lhs->span,
-                                 "'else' fallback requires an optional type, got '" + lt + "'");
+                                 "'else' fallback requires an optional or fallible type, got '" + lt + "'");
                     return "";
+                }
+                if (!e.err_binding.empty()) {
+                    diags_.error("E0201", e.span, "optional 'else' does not take an error binding");
                 }
                 std::string inner = is_opt(lt) ? opt_inner(lt) : expected;
                 e.name = inner;
                 std::string rt = check_expr(*e.rhs, inner);
                 check_assignable(*e.rhs, rt, inner, e.rhs->span, "fallback type mismatch");
                 return inner;
+            }
+            case Expr::Kind::Try: {
+                std::string rt = check_expr(*e.rhs, "");
+                if (!is_result(rt)) {
+                    if (!rt.empty()) {
+                        diags_.error("E0201", e.rhs->span,
+                                     "'try' requires a fallible type 'T ! E', got '" + rt + "'");
+                    }
+                    return "";
+                }
+                if (!is_result(current_ret_)) {
+                    diags_.error("E0201", e.span,
+                                 "'try' can only be used in a function returning 'T ! E'");
+                    return result_ok(rt);
+                }
+                std::string err_t = result_err(rt);
+                std::string cur_err_t = result_err(current_ret_);
+                if (err_t != cur_err_t) {
+                    diags_.error("E0201", e.span,
+                                 "incompatible error type in 'try': expected '" + cur_err_t +
+                                 "', got '" + err_t + "'");
+                }
+                e.name = rt;
+                e.wrap_res_type = current_ret_;
+                return result_ok(rt);
             }
             case Expr::Kind::Var: {
                 VarInfo* v = lookup(e.name);

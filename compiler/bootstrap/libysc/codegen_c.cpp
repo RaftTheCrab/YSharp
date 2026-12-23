@@ -17,8 +17,27 @@ static std::string escape_line_path(const std::string& path) {
     return out;
 }
 
+static bool is_res(const std::string& t) {
+    return t.find('!') != std::string::npos;
+}
+
+static std::string res_ok(const std::string& t) {
+    return t.substr(0, t.find('!'));
+}
+
+static std::string res_err(const std::string& t) {
+    return t.substr(t.find('!') + 1);
+}
+
+static std::string type_slug(const std::string& t) {
+    if (is_res(t)) return "res_" + type_slug(res_ok(t)) + "_" + type_slug(res_err(t));
+    if (!t.empty() && t.back() == '?') return "opt_" + type_slug(t.substr(0, t.size() - 1));
+    return t;
+}
+
 static std::string map_type(const std::string& t) {
-    if (!t.empty() && t.back() == '?') return "ys_opt_" + t.substr(0, t.size() - 1);
+    if (is_res(t)) return "ys_" + type_slug(t);
+    if (!t.empty() && t.back() == '?') return "ys_opt_" + type_slug(t.substr(0, t.size() - 1));
     if (t == "int") return "int32_t";
     if (t == "bool") return "bool";
     if (t == "void") return "void";
@@ -42,26 +61,47 @@ static const char* checked_assign_helper(const std::string& op) {
     return nullptr;
 }
 
-// Tracks `mut` parameters in the current function so reads/writes lower via pointer.
+// Tracks `mut` parameters and hoisted pre-statements (for `try` and `else |e|`).
 struct EmitCtx {
     std::unordered_set<std::string> mut_params;
     const std::unordered_map<std::string, const EnumDecl*>* enums = nullptr;
     int tmp_counter = 0;
+    std::string current_ret;
+    std::ostringstream* pre = nullptr;
+    int depth = 1;
 };
 
-static void emit_expr_raw(std::ostringstream& out, const Expr& e, const EmitCtx& ctx);
+static void emit_indent(std::ostringstream& out, int depth);
+static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx);
 
-static void emit_expr(std::ostringstream& out, const Expr& e, const EmitCtx& ctx) {
+static void emit_expr(std::ostringstream& out, const Expr& e, EmitCtx& ctx) {
+    if (!e.wrap_res_type.empty() && e.kind != Expr::Kind::Try) {
+        out << "(" << map_type(e.wrap_res_type) << "){ .is_ok = true, .data.ok = ";
+        if (!e.wrap_opt_type.empty()) {
+            out << "(ys_opt_" << type_slug(e.wrap_opt_type) << "){ .has_value = true, .value = ";
+            emit_expr_raw(out, e, ctx);
+            out << " }";
+        } else {
+            emit_expr_raw(out, e, ctx);
+        }
+        out << " }";
+        return;
+    }
     if (!e.wrap_opt_type.empty()) {
-        out << "(ys_opt_" << e.wrap_opt_type << "){ .has_value = true, .value = ";
+        out << "(ys_opt_" << type_slug(e.wrap_opt_type) << "){ .has_value = true, .value = ";
         emit_expr_raw(out, e, ctx);
         out << " }";
+        return;
+    }
+    if (!e.wrap_res_type.empty() && e.kind == Expr::Kind::Try && is_res(ctx.current_ret) &&
+        res_ok(ctx.current_ret) != "void" && ctx.pre == nullptr) {
+        emit_expr_raw(out, e, ctx);
         return;
     }
     emit_expr_raw(out, e, ctx);
 }
 
-static void emit_expr_raw(std::ostringstream& out, const Expr& e, const EmitCtx& ctx) {
+static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) {
     switch (e.kind) {
         case Expr::Kind::IntLit:
             out << e.int_val;
@@ -70,15 +110,84 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, const EmitCtx&
             out << (e.bool_val ? "true" : "false");
             break;
         case Expr::Kind::NoneLit:
-            out << "(ys_opt_" << e.name << "){ .has_value = false }";
+            out << "(ys_opt_" << type_slug(e.name) << "){ .has_value = false }";
             break;
         case Expr::Kind::OptElse:
-            out << "ys_opt_else_" << e.name << "(";
+            if (is_res(e.name) && ctx.pre) {
+                std::string rtmp = "_ys_r" + std::to_string(ctx.tmp_counter++);
+                std::string vtmp = "_ys_v" + std::to_string(ctx.tmp_counter++);
+                std::string ok_t = res_ok(e.name);
+                std::string err_t = res_err(e.name);
+
+                std::ostringstream lhs_ss;
+                emit_expr(lhs_ss, *e.lhs, ctx);
+                emit_indent(*ctx.pre, ctx.depth);
+                *ctx.pre << map_type(e.name) << " " << rtmp << " = " << lhs_ss.str() << ";\n";
+                if (ok_t == "void") {
+                    emit_indent(*ctx.pre, ctx.depth);
+                    *ctx.pre << "if (!" << rtmp << ".is_ok) {\n";
+                    if (!e.err_binding.empty()) {
+                        emit_indent(*ctx.pre, ctx.depth + 1);
+                        *ctx.pre << "const " << map_type(err_t) << " " << e.err_binding
+                                 << " = " << rtmp << ".data.err;\n";
+                        emit_indent(*ctx.pre, ctx.depth + 1);
+                        *ctx.pre << "(void)" << e.err_binding << ";\n";
+                    }
+                    std::ostringstream rhs_ss;
+                    emit_expr(rhs_ss, *e.rhs, ctx);
+                    emit_indent(*ctx.pre, ctx.depth + 1);
+                    *ctx.pre << rhs_ss.str() << ";\n";
+                    emit_indent(*ctx.pre, ctx.depth);
+                    *ctx.pre << "}\n";
+                } else {
+                    emit_indent(*ctx.pre, ctx.depth);
+                    *ctx.pre << map_type(ok_t) << " " << vtmp << ";\n";
+                    emit_indent(*ctx.pre, ctx.depth);
+                    *ctx.pre << "if (" << rtmp << ".is_ok) {\n";
+                    emit_indent(*ctx.pre, ctx.depth + 1);
+                    *ctx.pre << vtmp << " = " << rtmp << ".data.ok;\n";
+                    emit_indent(*ctx.pre, ctx.depth);
+                    *ctx.pre << "} else {\n";
+                    if (!e.err_binding.empty()) {
+                        emit_indent(*ctx.pre, ctx.depth + 1);
+                        *ctx.pre << "const " << map_type(err_t) << " " << e.err_binding
+                                 << " = " << rtmp << ".data.err;\n";
+                        emit_indent(*ctx.pre, ctx.depth + 1);
+                        *ctx.pre << "(void)" << e.err_binding << ";\n";
+                    }
+                    std::ostringstream rhs_ss;
+                    emit_expr(rhs_ss, *e.rhs, ctx);
+                    emit_indent(*ctx.pre, ctx.depth + 1);
+                    *ctx.pre << vtmp << " = " << rhs_ss.str() << ";\n";
+                    emit_indent(*ctx.pre, ctx.depth);
+                    *ctx.pre << "}\n";
+                    out << vtmp;
+                }
+                break;
+            }
+            out << "ys_opt_else_" << type_slug(e.name) << "(";
             emit_expr(out, *e.lhs, ctx);
             out << ", ";
             emit_expr(out, *e.rhs, ctx);
             out << ")";
             break;
+        case Expr::Kind::Try: {
+            std::string rtmp = "_ys_r" + std::to_string(ctx.tmp_counter++);
+            std::string ok_t = res_ok(e.name);
+            std::ostringstream rhs_ss;
+            emit_expr(rhs_ss, *e.rhs, ctx);
+            if (ctx.pre) {
+                emit_indent(*ctx.pre, ctx.depth);
+                *ctx.pre << map_type(e.name) << " " << rtmp << " = " << rhs_ss.str() << ";\n";
+                emit_indent(*ctx.pre, ctx.depth);
+                *ctx.pre << "if (!" << rtmp << ".is_ok) return (" << map_type(ctx.current_ret)
+                         << "){ .is_ok = false, .data.err = " << rtmp << ".data.err };\n";
+            }
+            if (ok_t != "void") {
+                out << rtmp << ".data.ok";
+            }
+            break;
+        }
         case Expr::Kind::Var:
             if (ctx.mut_params.count(e.name)) out << "(*" << e.name << ")";
             else out << e.name;
@@ -175,21 +284,35 @@ static void emit_indent(std::ostringstream& out, int depth) {
 }
 
 static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx& ctx) {
-    out << "#line " << s.span.line << " \"" << escape_line_path(s.span.file) << "\"\n";
-    emit_indent(out, depth);
+    std::ostringstream pre;
+    std::ostringstream body;
+    std::ostringstream* prev_pre = ctx.pre;
+    int prev_depth = ctx.depth;
+    ctx.pre = &pre;
+    ctx.depth = depth;
+
+    auto flush = [&]() {
+        ctx.pre = prev_pre;
+        ctx.depth = prev_depth;
+        out << "#line " << s.span.line << " \"" << escape_line_path(s.span.file) << "\"\n";
+        if (!pre.str().empty()) out << pre.str();
+        out << body.str();
+    };
+
+    emit_indent(body, depth);
 
     switch (s.kind) {
         case Stmt::Kind::VarDecl:
-            if (s.is_const) out << "const ";
-            out << map_type(s.type) << " " << s.name;
-            if (s.array_len >= 0) out << "[" << s.array_len << "]";
+            if (s.is_const) body << "const ";
+            body << map_type(s.type) << " " << s.name;
+            if (s.array_len >= 0) body << "[" << s.array_len << "]";
             if (s.expr) {
-                out << " = ";
-                emit_expr(out, *s.expr, ctx);
+                body << " = ";
+                emit_expr(body, *s.expr, ctx);
             } else if (!s.type.empty() && s.type.back() == '?') {
-                out << " = { .has_value = false }";
+                body << " = { .has_value = false }";
             }
-            out << ";\n";
+            body << ";\n";
             break;
         case Stmt::Kind::Assign: {
             bool is_mut_param = ctx.mut_params.count(s.name) > 0;
@@ -207,66 +330,66 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                 lhs = is_mut_param ? ("(*" + s.name + ")") : s.name;
             }
             if (const char* helper = checked_assign_helper(s.op)) {
-                out << lhs << " = " << helper << "(" << lhs << ", ";
-                emit_expr(out, *s.expr, ctx);
-                out << ", \"" << escape_line_path(s.span.file) << "\", " << s.span.line << ");\n";
+                body << lhs << " = " << helper << "(" << lhs << ", ";
+                emit_expr(body, *s.expr, ctx);
+                body << ", \"" << escape_line_path(s.span.file) << "\", " << s.span.line << ");\n";
             } else {
-                out << lhs << " = ";
-                emit_expr(out, *s.expr, ctx);
-                out << ";\n";
+                body << lhs << " = ";
+                emit_expr(body, *s.expr, ctx);
+                body << ";\n";
             }
             break;
         }
         case Stmt::Kind::If:
             if (!s.unwrap_binding.empty()) {
                 std::string tmp = "_ys_o" + std::to_string(ctx.tmp_counter++);
-                out << "{\n";
-                emit_indent(out, depth + 1);
-                out << "ys_opt_" << s.unwrap_type << " " << tmp << " = ";
-                emit_expr(out, *s.expr, ctx);
-                out << ";\n";
-                emit_indent(out, depth + 1);
-                out << "if (" << tmp << ".has_value) {\n";
-                emit_indent(out, depth + 2);
-                out << "const " << map_type(s.unwrap_type) << " " << s.unwrap_binding
-                    << " = " << tmp << ".value;\n";
-                for (const auto& child : s.body) emit_stmt(out, *child, depth + 2, ctx);
-                emit_indent(out, depth + 1);
-                out << "}";
+                body << "{\n";
+                emit_indent(body, depth + 1);
+                body << "ys_opt_" << type_slug(s.unwrap_type) << " " << tmp << " = ";
+                emit_expr(body, *s.expr, ctx);
+                body << ";\n";
+                emit_indent(body, depth + 1);
+                body << "if (" << tmp << ".has_value) {\n";
+                emit_indent(body, depth + 2);
+                body << "const " << map_type(s.unwrap_type) << " " << s.unwrap_binding
+                     << " = " << tmp << ".value;\n";
+                for (const auto& child : s.body) emit_stmt(body, *child, depth + 2, ctx);
+                emit_indent(body, depth + 1);
+                body << "}";
                 if (!s.else_body.empty()) {
-                    out << " else {\n";
-                    for (const auto& child : s.else_body) emit_stmt(out, *child, depth + 2, ctx);
-                    emit_indent(out, depth + 1);
-                    out << "}";
+                    body << " else {\n";
+                    for (const auto& child : s.else_body) emit_stmt(body, *child, depth + 2, ctx);
+                    emit_indent(body, depth + 1);
+                    body << "}";
                 }
-                out << "\n";
-                emit_indent(out, depth);
-                out << "}\n";
+                body << "\n";
+                emit_indent(body, depth);
+                body << "}\n";
                 break;
             }
-            out << "if (";
-            emit_expr(out, *s.expr, ctx);
-            out << ") {\n";
-            for (const auto& child : s.body) emit_stmt(out, *child, depth + 1, ctx);
-            emit_indent(out, depth);
-            out << "}";
+            body << "if (";
+            emit_expr(body, *s.expr, ctx);
+            body << ") {\n";
+            for (const auto& child : s.body) emit_stmt(body, *child, depth + 1, ctx);
+            emit_indent(body, depth);
+            body << "}";
             if (!s.else_body.empty()) {
-                out << " else {\n";
-                for (const auto& child : s.else_body) emit_stmt(out, *child, depth + 1, ctx);
-                emit_indent(out, depth);
-                out << "}";
+                body << " else {\n";
+                for (const auto& child : s.else_body) emit_stmt(body, *child, depth + 1, ctx);
+                emit_indent(body, depth);
+                body << "}";
             }
-            out << "\n";
+            body << "\n";
             break;
         case Stmt::Kind::Match: {
             std::string tmp = "_ys_m" + std::to_string(ctx.tmp_counter++);
-            out << "{\n";
-            emit_indent(out, depth + 1);
-            out << "ys_" << s.name << " " << tmp << " = ";
-            emit_expr(out, *s.expr, ctx);
-            out << ";\n";
-            emit_indent(out, depth + 1);
-            out << "switch (" << tmp << ".tag) {\n";
+            body << "{\n";
+            emit_indent(body, depth + 1);
+            body << "ys_" << s.name << " " << tmp << " = ";
+            emit_expr(body, *s.expr, ctx);
+            body << ";\n";
+            emit_indent(body, depth + 1);
+            body << "switch (" << tmp << ".tag) {\n";
 
             const EnumDecl* ed = nullptr;
             if (ctx.enums) {
@@ -275,73 +398,100 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             }
 
             for (const auto& arm : s.arms) {
-                emit_indent(out, depth + 2);
+                emit_indent(body, depth + 2);
                 if (arm.is_wildcard) {
-                    out << "default: {\n";
+                    body << "default: {\n";
                 } else {
-                    out << "case ys_" << s.name << "_" << arm.variant << ": {\n";
+                    body << "case ys_" << s.name << "_" << arm.variant << ": {\n";
                     if (ed) {
                         for (const auto& v : ed->variants) {
                             if (v.name != arm.variant) continue;
                             for (size_t i = 0; i < arm.bindings.size(); ++i) {
-                                emit_indent(out, depth + 3);
-                                out << "const " << map_type(v.payload_types[i]) << " "
-                                    << arm.bindings[i] << " = " << tmp << ".data."
-                                    << arm.variant << "._" << i << ";\n";
+                                emit_indent(body, depth + 3);
+                                body << "const " << map_type(v.payload_types[i]) << " "
+                                     << arm.bindings[i] << " = " << tmp << ".data."
+                                     << arm.variant << "._" << i << ";\n";
                             }
                             break;
                         }
                     }
                 }
-                for (const auto& child : arm.body) emit_stmt(out, *child, depth + 3, ctx);
-                emit_indent(out, depth + 3);
-                out << "break;\n";
-                emit_indent(out, depth + 2);
-                out << "}\n";
+                for (const auto& child : arm.body) emit_stmt(body, *child, depth + 3, ctx);
+                emit_indent(body, depth + 3);
+                body << "break;\n";
+                emit_indent(body, depth + 2);
+                body << "}\n";
             }
-            emit_indent(out, depth + 1);
-            out << "}\n";
-            emit_indent(out, depth);
-            out << "}\n";
+            emit_indent(body, depth + 1);
+            body << "}\n";
+            emit_indent(body, depth);
+            body << "}\n";
             break;
         }
         case Stmt::Kind::While:
-            out << "while (";
-            emit_expr(out, *s.expr, ctx);
-            out << ") {\n";
-            for (const auto& child : s.body) emit_stmt(out, *child, depth + 1, ctx);
-            emit_indent(out, depth);
-            out << "}\n";
+            body << "while (";
+            emit_expr(body, *s.expr, ctx);
+            body << ") {\n";
+            for (const auto& child : s.body) emit_stmt(body, *child, depth + 1, ctx);
+            emit_indent(body, depth);
+            body << "}\n";
             break;
         case Stmt::Kind::ForRange:
-            out << "for (int32_t " << s.name << " = ";
-            emit_expr(out, *s.expr, ctx);
-            out << "; " << s.name << " < ";
-            emit_expr(out, *s.end_expr, ctx);
-            out << "; ++" << s.name << ") {\n";
-            for (const auto& child : s.body) emit_stmt(out, *child, depth + 1, ctx);
-            emit_indent(out, depth);
-            out << "}\n";
+            body << "for (int32_t " << s.name << " = ";
+            emit_expr(body, *s.expr, ctx);
+            body << "; " << s.name << " < ";
+            emit_expr(body, *s.end_expr, ctx);
+            body << "; ++" << s.name << ") {\n";
+            for (const auto& child : s.body) emit_stmt(body, *child, depth + 1, ctx);
+            emit_indent(body, depth);
+            body << "}\n";
             break;
         case Stmt::Kind::Return:
-            out << "return";
-            if (s.expr) {
-                out << " ";
-                emit_expr(out, *s.expr, ctx);
+            if (!s.expr && is_res(ctx.current_ret)) {
+                body << "return (" << map_type(ctx.current_ret) << "){ .is_ok = true };\n";
+                break;
             }
-            out << ";\n";
+            if (s.expr && s.expr->kind == Expr::Kind::Try && is_res(ctx.current_ret)) {
+                std::ostringstream val_ss;
+                emit_expr_raw(val_ss, *s.expr, ctx);
+                if (res_ok(ctx.current_ret) == "void") {
+                    body << "return (" << map_type(ctx.current_ret) << "){ .is_ok = true };\n";
+                } else {
+                    body << "return (" << map_type(ctx.current_ret)
+                         << "){ .is_ok = true, .data.ok = " << val_ss.str() << " };\n";
+                }
+                break;
+            }
+            body << "return";
+            if (s.expr) {
+                body << " ";
+                emit_expr(body, *s.expr, ctx);
+            }
+            body << ";\n";
+            break;
+        case Stmt::Kind::Fail:
+            body << "return (" << map_type(s.type) << "){ .is_ok = false, .data.err = ";
+            emit_expr(body, *s.expr, ctx);
+            body << " };\n";
             break;
         case Stmt::Kind::Break:
-            out << "break;\n";
+            body << "break;\n";
             break;
         case Stmt::Kind::Continue:
-            out << "continue;\n";
+            body << "continue;\n";
             break;
         case Stmt::Kind::ExprStmt:
-            emit_expr(out, *s.expr, ctx);
-            out << ";\n";
+            if (s.expr && s.expr->kind == Expr::Kind::Try && res_ok(s.expr->name) == "void") {
+                std::ostringstream dummy;
+                emit_expr_raw(dummy, *s.expr, ctx);
+                break;
+            }
+            emit_expr(body, *s.expr, ctx);
+            body << ";\n";
             break;
     }
+
+    flush();
 }
 
 // Non-main functions use a ys_ prefix to avoid colliding with C keywords or libc symbols.
@@ -364,27 +514,34 @@ static void emit_fn_sig(std::ostringstream& out, const FnDecl& fn) {
     out << ")";
 }
 
-static void collect_opt_types_expr(const Expr& e, std::unordered_set<std::string>& opts) {
+static void collect_types_expr(const Expr& e, std::unordered_set<std::string>& opts,
+                               std::unordered_set<std::string>& results) {
     if (!e.wrap_opt_type.empty()) opts.insert(e.wrap_opt_type);
-    if ((e.kind == Expr::Kind::NoneLit || e.kind == Expr::Kind::OptElse) && !e.name.empty()) {
-        opts.insert(e.name);
+    if (!e.wrap_res_type.empty()) results.insert(e.wrap_res_type);
+    if (e.kind == Expr::Kind::NoneLit && !e.name.empty()) opts.insert(e.name);
+    if (e.kind == Expr::Kind::OptElse && !e.name.empty()) {
+        if (is_res(e.name)) results.insert(e.name);
+        else opts.insert(e.name);
     }
-    if (e.lhs) collect_opt_types_expr(*e.lhs, opts);
-    if (e.rhs) collect_opt_types_expr(*e.rhs, opts);
-    for (const auto& a : e.args) if (a.value) collect_opt_types_expr(*a.value, opts);
-    for (const auto& f : e.fields) if (f.value) collect_opt_types_expr(*f.value, opts);
-    for (const auto& el : e.elems) if (el) collect_opt_types_expr(*el, opts);
+    if (e.kind == Expr::Kind::Try && !e.name.empty()) results.insert(e.name);
+    if (e.lhs) collect_types_expr(*e.lhs, opts, results);
+    if (e.rhs) collect_types_expr(*e.rhs, opts, results);
+    for (const auto& a : e.args) if (a.value) collect_types_expr(*a.value, opts, results);
+    for (const auto& f : e.fields) if (f.value) collect_types_expr(*f.value, opts, results);
+    for (const auto& el : e.elems) if (el) collect_types_expr(*el, opts, results);
 }
 
-static void collect_opt_types_stmt(const Stmt& s, std::unordered_set<std::string>& opts) {
-    if (!s.type.empty() && s.type.back() == '?') opts.insert(s.type.substr(0, s.type.size() - 1));
+static void collect_types_stmt(const Stmt& s, std::unordered_set<std::string>& opts,
+                               std::unordered_set<std::string>& results) {
+    if (is_res(s.type)) results.insert(s.type);
+    else if (!s.type.empty() && s.type.back() == '?') opts.insert(s.type.substr(0, s.type.size() - 1));
     if (!s.unwrap_type.empty()) opts.insert(s.unwrap_type);
-    if (s.expr) collect_opt_types_expr(*s.expr, opts);
-    if (s.index_expr) collect_opt_types_expr(*s.index_expr, opts);
-    if (s.end_expr) collect_opt_types_expr(*s.end_expr, opts);
-    for (const auto& c : s.body) collect_opt_types_stmt(*c, opts);
-    for (const auto& c : s.else_body) collect_opt_types_stmt(*c, opts);
-    for (const auto& a : s.arms) for (const auto& c : a.body) collect_opt_types_stmt(*c, opts);
+    if (s.expr) collect_types_expr(*s.expr, opts, results);
+    if (s.index_expr) collect_types_expr(*s.index_expr, opts, results);
+    if (s.end_expr) collect_types_expr(*s.end_expr, opts, results);
+    for (const auto& c : s.body) collect_types_stmt(*c, opts, results);
+    for (const auto& c : s.else_body) collect_types_stmt(*c, opts, results);
+    for (const auto& a : s.arms) for (const auto& c : a.body) collect_types_stmt(*c, opts, results);
 }
 
 std::string emit_c17(const Program& prog) {
@@ -392,8 +549,11 @@ std::string emit_c17(const Program& prog) {
     out << "#include \"ys_runtime.h\"\n\n";
 
     std::unordered_set<std::string> opt_types;
+    std::unordered_set<std::string> res_types;
     for (const auto& fn : prog.functions) {
-        if (!fn.return_type.empty() && fn.return_type.back() == '?') {
+        if (is_res(fn.return_type)) {
+            res_types.insert(fn.return_type);
+        } else if (!fn.return_type.empty() && fn.return_type.back() == '?') {
             opt_types.insert(fn.return_type.substr(0, fn.return_type.size() - 1));
         }
         for (const auto& p : fn.params) {
@@ -401,7 +561,15 @@ std::string emit_c17(const Program& prog) {
                 opt_types.insert(p.type.substr(0, p.type.size() - 1));
             }
         }
-        for (const auto& s : fn.body) collect_opt_types_stmt(*s, opt_types);
+        for (const auto& s : fn.body) collect_types_stmt(*s, opt_types, res_types);
+    }
+
+    // Ensure optional inner types inside results are also declared first.
+    for (const auto& rt : res_types) {
+        std::string ok_t = res_ok(rt);
+        std::string err_t = res_err(rt);
+        if (!ok_t.empty() && ok_t.back() == '?') opt_types.insert(ok_t.substr(0, ok_t.size() - 1));
+        if (!err_t.empty() && err_t.back() == '?') opt_types.insert(err_t.substr(0, err_t.size() - 1));
     }
 
     for (const auto& sd : prog.structs) {
@@ -444,13 +612,29 @@ std::string emit_c17(const Program& prog) {
 
     for (const auto& t : opt_types) {
         std::string ct = map_type(t);
-        out << "typedef struct ys_opt_" << t << " {\n";
+        std::string slug = type_slug(t);
+        out << "typedef struct ys_opt_" << slug << " {\n";
         out << "    bool has_value;\n";
         out << "    " << ct << " value;\n";
-        out << "} ys_opt_" << t << ";\n\n";
-        out << "static inline " << ct << " ys_opt_else_" << t << "(ys_opt_" << t << " o, " << ct << " fb) {\n";
+        out << "} ys_opt_" << slug << ";\n\n";
+        out << "static inline " << ct << " ys_opt_else_" << slug << "(ys_opt_" << slug << " o, " << ct << " fb) {\n";
         out << "    return o.has_value ? o.value : fb;\n";
         out << "}\n\n";
+    }
+
+    for (const auto& rt : res_types) {
+        std::string ok_t = res_ok(rt);
+        std::string err_t = res_err(rt);
+        std::string name = map_type(rt);
+        out << "typedef struct " << name << " {\n";
+        out << "    bool is_ok;\n";
+        out << "    union {\n";
+        if (ok_t != "void") {
+            out << "        " << map_type(ok_t) << " ok;\n";
+        }
+        out << "        " << map_type(err_t) << " err;\n";
+        out << "    } data;\n";
+        out << "} " << name << ";\n\n";
     }
 
     // Forward declarations allow calling functions defined later in the file.
@@ -464,6 +648,7 @@ std::string emit_c17(const Program& prog) {
     for (const auto& fn : prog.functions) {
         EmitCtx ctx;
         ctx.enums = &enum_map;
+        ctx.current_ret = fn.return_type;
         for (const auto& p : fn.params) {
             if (p.mode == PassMode::Mut) ctx.mut_params.insert(p.name);
         }

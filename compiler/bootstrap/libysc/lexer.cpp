@@ -13,6 +13,8 @@ static TokenKind lookup_keyword(std::string_view text) {
     if (text == "mut")      return TokenKind::KwMut;
     if (text == "take")     return TokenKind::KwTake;
     if (text == "return")   return TokenKind::KwReturn;
+    if (text == "fail")     return TokenKind::KwFail;
+    if (text == "try")      return TokenKind::KwTry;
     if (text == "if")       return TokenKind::KwIf;
     if (text == "else")     return TokenKind::KwElse;
     if (text == "while")    return TokenKind::KwWhile;

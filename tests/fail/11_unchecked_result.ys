@@ -1,0 +1,13 @@
+// expect_error: E0202
+copy enum Err {
+    Bad,
+}
+
+int ! Err get_val() {
+    fail Err.Bad;
+}
+
+int main() {
+    int x = get_val();
+    return x;
+}

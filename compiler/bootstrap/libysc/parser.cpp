@@ -147,6 +147,12 @@ FnDecl Parser::parse_fn() {
     const Token& ret = expect(TokenKind::Ident, "return type");
     std::string ret_type = std::string(ret.text);
     if (match(TokenKind::Question)) ret_type += "?";
+    if (match(TokenKind::Bang)) {
+        const Token& err = expect(TokenKind::Ident, "error type");
+        ret_type += "!";
+        ret_type += err.text;
+        if (match(TokenKind::Question)) ret_type += "?";
+    }
     const Token& name = expect(TokenKind::Ident, "function name");
     fn.return_type = std::move(ret_type);
     fn.name = std::string(name.text);
@@ -190,6 +196,15 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
         if (peek().kind != TokenKind::Semicolon) {
             s->expr = parse_expr();
         }
+        expect(TokenKind::Semicolon, "';'");
+        return s;
+    }
+
+    if (match(TokenKind::KwFail)) {
+        auto s = std::make_unique<Stmt>();
+        s->kind = Stmt::Kind::Fail;
+        s->span = tokens_[pos_ - 1].span;
+        s->expr = parse_expr();
         expect(TokenKind::Semicolon, "';'");
         return s;
     }
@@ -402,12 +417,19 @@ std::unique_ptr<Expr> Parser::parse_expr(int min_prec) {
         if (prec < min_prec) break;
 
         const Token& op_tok = advance();
+        std::string err_binding;
+        if (op_tok.kind == TokenKind::KwElse && match(TokenKind::Pipe)) {
+            const Token& bind = expect(TokenKind::Ident, "error binding name");
+            err_binding = std::string(bind.text);
+            expect(TokenKind::Pipe, "'|'");
+        }
         auto rhs = parse_expr(prec + 1);
         if (!rhs) return nullptr;
 
         auto bin = std::make_unique<Expr>();
         if (op_tok.kind == TokenKind::KwElse) {
             bin->kind = Expr::Kind::OptElse;
+            bin->err_binding = std::move(err_binding);
         } else {
             bin->kind = Expr::Kind::Binary;
             bin->op = std::string(op_tok.text);
@@ -577,6 +599,16 @@ std::unique_ptr<Expr> Parser::parse_primary() {
         e->kind = Expr::Kind::Unary;
         e->span = t.span;
         e->op = std::string(t.text);
+        e->rhs = std::move(operand);
+        return e;
+    }
+    if (t.kind == TokenKind::KwTry) {
+        advance();
+        auto operand = parse_postfix();
+        if (!operand) return nullptr;
+        auto e = std::make_unique<Expr>();
+        e->kind = Expr::Kind::Try;
+        e->span = t.span;
         e->rhs = std::move(operand);
         return e;
     }

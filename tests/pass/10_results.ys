@@ -1,0 +1,39 @@
+// expect_exit: 42
+copy enum MathErr {
+    DivByZero,
+    Negative,
+}
+
+int ! MathErr safe_div(int a, int b) {
+    if b == 0 {
+        fail MathErr.DivByZero;
+    }
+    return a / b;
+}
+
+int ! MathErr chain_div(int a, int b) {
+    int q = try safe_div(a, b);
+    if q < 0 {
+        fail MathErr.Negative;
+    }
+    return q + 10;
+}
+
+void ! MathErr check_pos(int x) {
+    if x < 0 {
+        fail MathErr.Negative;
+    }
+    return;
+}
+
+int ! MathErr via_void(int x) {
+    try check_pos(x);
+    return x;
+}
+
+int main() {
+    int a = chain_div(40, 2) else 0;
+    int b = safe_div(10, 0) else 5;
+    int c = via_void(-1) else |e| 7;
+    return a + b + c;
+}
