@@ -19,7 +19,7 @@ python scripts\test.py
 `scripts\build.bat` produces `build\ysc.exe` (`/std:c++20 /W4`). Use it directly with:
 ```bat
 build\ysc.exe <input.ys> [-o <out.c>] [--json] [-h|--help]
-python tools\ysharp.py {check,build,run,format,lsp,test,explain,catalog-check}
+python tools\ysharp.py {check,build,run,format,lsp,inspect,ai-guide,test,explain,catalog-check}
 ```
 
 ## Current implementation status

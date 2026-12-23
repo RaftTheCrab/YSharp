@@ -2,6 +2,7 @@
 """Y# (YSharp) developer CLI wrapper over build/ysc.exe and errors/catalog.toml."""
 
 import argparse
+import json
 import re
 import subprocess
 import sys
@@ -85,6 +86,85 @@ def cmd_lsp(_: argparse.Namespace) -> int:
     return subprocess.run([sys.executable, str(ROOT / "tools" / "yslsp.py")], cwd=ROOT).returncode
 
 
+def cmd_inspect(args: argparse.Namespace) -> int:
+    target = Path(args.path)
+    files = sorted(target.rglob("*.ys")) if target.is_dir() else [target]
+    decl_re = re.compile(
+        r"^(pub\s+)?(?:copy\s+)?(?:const\s+)?"
+        r"(struct|enum|interface|[\w<>,?!.]+(?:\s*!\s*[\w<>,?.]+)?)\s+"
+        r"([A-Za-z_]\w*)\b"
+    )
+    items: list[dict] = []
+    for f in files:
+        if not f.exists():
+            continue
+        for idx, line in enumerate(f.read_text(encoding="utf-8").splitlines(), start=1):
+            if line.startswith((" ", "\t", "//")):
+                continue
+            m = decl_re.match(line)
+            if not m:
+                continue
+            is_pub = bool(m.group(1))
+            if args.pub_only and not is_pub:
+                continue
+            items.append(
+                {
+                    "file": str(f.relative_to(ROOT)) if f.is_absolute() and ROOT in f.parents else str(f),
+                    "line": idx,
+                    "pub": is_pub,
+                    "name": m.group(3),
+                    "signature": line.strip(),
+                }
+            )
+    if args.json:
+        print(json.dumps({"items": items}, indent=2))
+    else:
+        for it in items:
+            print(f"{it['file']}:{it['line']}: {it['signature']}")
+    return 0
+
+
+def cmd_ai_guide(args: argparse.Namespace) -> int:
+    data = tomllib.loads(CATALOG.read_text(encoding="utf-8"))
+    lines = [
+        "# Y# (YSharp) AI Quick Guide",
+        "",
+        "Compact reference generated from `errors/catalog.toml`.",
+        "",
+        "## Commands",
+        "- Build compiler: `scripts\\build.bat` -> `build\\ysc.exe`",
+        "- Check file: `python tools\\ysharp.py check <file.ys> --json`",
+        "- Build & run: `python tools\\ysharp.py run <file.ys>`",
+        "- Format: `python tools\\ysharp.py format [--check] <file.ys|dir>`",
+        "- Inspect API: `python tools\\ysharp.py inspect <file.ys|dir> [--pub-only] [--json]`",
+        "- Explain error: `python tools\\ysharp.py explain <E####>`",
+        "- LSP server: `python tools\\ysharp.py lsp`",
+        "- Test suite: `python scripts\\test.py`",
+        "",
+        "## Core Syntax Reminders",
+        "- Braces required on `if`/`else`/`while`/`for`/`match`; no semicolons omitted.",
+        "- Types: `int` (i32), `int8`–`int64`, `uint8`–`uint64`, `usize`, `float` (f32), `float64`, `bool`, `string`, `void`.",
+        "- Ownership: default borrow; call sites require `mut` / `take` for matching params.",
+        "- Errors: `T?` (`none`, `else`, `if opt |v|`), `T ! E` (`fail`, `try`, `else`).",
+        "- Modules: `import mod[.sub] [as alias];`, export with `pub`, qualified types `mod.Type`.",
+        "- Concurrency: `spawn fn(args...)` -> `Task<T>` (`.wait()`), `Channel<T>.bounded(cap)`.",
+        "- C interop: `import c \"header.h\" [as alias];` (calls require `unsafe { ... }`).",
+        "",
+        "## Error Codes",
+    ]
+    for code in sorted(data.keys()):
+        e = data[code]
+        rule = f" ({e['rule']})" if "rule" in e else ""
+        lines.append(f"- `{code}`{rule}: {e['title']} — {e['fix']}")
+    out_text = "\n".join(lines) + "\n"
+    if args.output:
+        Path(args.output).write_text(out_text, encoding="utf-8", newline="\n")
+        print(f"wrote {args.output}")
+    else:
+        print(out_text, end="")
+    return 0
+
+
 def cmd_test(_: argparse.Namespace) -> int:
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "test.py")], cwd=ROOT).returncode
 
@@ -150,6 +230,16 @@ def main() -> int:
 
     p_lsp = sub.add_parser("lsp", help="Run the minimal Y# stdio LSP server (diagnostics)")
     p_lsp.set_defaults(func=cmd_lsp)
+
+    p_insp = sub.add_parser("inspect", help="List top-level declarations in a .ys file or directory")
+    p_insp.add_argument("path")
+    p_insp.add_argument("--pub-only", action="store_true")
+    p_insp.add_argument("--json", action="store_true")
+    p_insp.set_defaults(func=cmd_inspect)
+
+    p_guide = sub.add_parser("ai-guide", help="Generate a compact AI_GUIDE.md quick reference")
+    p_guide.add_argument("-o", "--output")
+    p_guide.set_defaults(func=cmd_ai_guide)
 
     p_test = sub.add_parser("test", help="Run the full Y# pass/fail test suite")
     p_test.set_defaults(func=cmd_test)
