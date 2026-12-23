@@ -1,0 +1,21 @@
+// expect_exit: 42
+int main() {
+    Channel<int> ch = Channel<int>.bounded(4);
+    if !ch.send(20) {
+        return 1;
+    }
+    if !ch.send(22) {
+        return 2;
+    }
+    int a = ch.try_recv() else 0;
+    int b = ch.recv() else 0;
+    ch.close();
+    if ch.send(99) {
+        return 3;
+    }
+    int after = ch.recv() else -1;
+    if after != -1 {
+        return 4;
+    }
+    return a + b;
+}

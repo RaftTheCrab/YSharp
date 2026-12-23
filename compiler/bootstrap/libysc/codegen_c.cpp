@@ -56,12 +56,21 @@ static std::string task_inner(const std::string& t) {
     return t.substr(5, t.size() - 6);
 }
 
+static bool is_channel_type(const std::string& t) {
+    return t.size() > 9 && t.compare(0, 8, "Channel<") == 0 && t.back() == '>';
+}
+
+static std::string channel_inner(const std::string& t) {
+    return t.substr(8, t.size() - 9);
+}
+
 static std::string type_slug(const std::string& t) {
     if (is_res(t)) return "res_" + type_slug(res_ok(t)) + "_" + type_slug(res_err(t));
     if (!t.empty() && t.back() == '?') return "opt_" + type_slug(t.substr(0, t.size() - 1));
     if (is_ptr_type(t)) return "ptr_" + type_slug(ptr_inner(t));
     if (is_list_type(t)) return "List_" + type_slug(list_elem(t));
     if (is_task_type(t)) return "Task_" + type_slug(task_inner(t));
+    if (is_channel_type(t)) return "Channel_" + type_slug(channel_inner(t));
     return t;
 }
 
@@ -71,6 +80,7 @@ static std::string map_type(const std::string& t) {
     if (is_ptr_type(t)) return map_type(ptr_inner(t)) + "*";
     if (is_list_type(t)) return "ys_list_t";
     if (is_task_type(t)) return "ys_task_t";
+    if (is_channel_type(t)) return "ys_channel_t";
     if (t == "Arena") return "ys_arena_t";
     if (t == "int" || t == "int32") return "int32_t";
     if (t == "int8") return "int8_t";
@@ -122,7 +132,7 @@ static const char* checked_assign_helper(const std::string& op, const std::strin
 }
 
 static bool is_droppable_type(const std::string& t) {
-    return t == "Arena" || is_list_type(t);
+    return t == "Arena" || is_list_type(t) || is_channel_type(t);
 }
 
 struct DropVar {
@@ -168,6 +178,7 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx);
 static void emit_drop_var(std::ostringstream& out, const DropVar& v, int depth) {
     emit_indent(out, depth);
     if (v.type == "Arena") out << "ys_arena_free(&" << v.name << ");\n";
+    else if (is_channel_type(v.type)) out << "ys_channel_free(&" << v.name << ");\n";
     else out << "ys_list_free(&" << v.name << ");\n";
 }
 
@@ -1064,6 +1075,9 @@ static void collect_type_ref(const std::string& t, std::unordered_set<std::strin
         std::string inner = t.substr(0, t.size() - 1);
         opts.insert(inner);
         collect_type_ref(inner, opts, results, lists);
+    } else if (is_channel_type(t)) {
+        lists.insert(t);
+        collect_type_ref(channel_inner(t), opts, results, lists);
     } else if (is_list_type(t)) {
         lists.insert(t);
         collect_type_ref(list_elem(t), opts, results, lists);
@@ -1207,9 +1221,9 @@ std::string emit_c17(const Program& prog) {
         if (!ok_t.empty() && ok_t.back() == '?') opt_types.insert(ok_t.substr(0, ok_t.size() - 1));
         if (!err_t.empty() && err_t.back() == '?') opt_types.insert(err_t.substr(0, err_t.size() - 1));
     }
-    // List<T> pop/get return T?, so declare the optional wrapper for each element type.
+    // List<T> pop/get and Channel<T> recv/try_recv return T?, so declare optional wrappers.
     for (const auto& lt : list_types) {
-        std::string el = list_elem(lt);
+        std::string el = is_channel_type(lt) ? channel_inner(lt) : list_elem(lt);
         if (el != "void") opt_types.insert(el);
     }
 
@@ -1281,7 +1295,28 @@ std::string emit_c17(const Program& prog) {
 
     std::vector<std::string> list_vec(list_types.begin(), list_types.end());
     std::sort(list_vec.begin(), list_vec.end());
-    for (const auto& lt : list_vec) emit_list_wrappers(out, list_elem(lt));
+    for (const auto& lt : list_vec) {
+        if (is_channel_type(lt)) {
+            std::string elem = channel_inner(lt);
+            std::string slug = "Channel_" + type_slug(elem);
+            std::string ct = map_type(elem);
+            std::string opt = "ys_opt_" + type_slug(elem);
+            out << "static inline ys_channel_t ys_" << slug << "_bounded(size_t cap) { return ys_channel_bounded(sizeof(" << ct << "), cap); }\n";
+            out << "static inline bool ys_" << slug << "_send(ys_channel_t* self, " << ct << " item) { return ys_channel_send(self, &item); }\n";
+            out << "static inline " << opt << " ys_" << slug << "_recv(ys_channel_t* self) {\n";
+            out << "    " << opt << " o = { .has_value = false };\n";
+            out << "    o.has_value = ys_channel_recv(self, &o.value);\n";
+            out << "    return o;\n}\n";
+            out << "static inline " << opt << " ys_" << slug << "_try_recv(ys_channel_t* self) {\n";
+            out << "    " << opt << " o = { .has_value = false };\n";
+            out << "    o.has_value = ys_channel_try_recv(self, &o.value);\n";
+            out << "    return o;\n}\n";
+            out << "static inline void ys_" << slug << "_close(ys_channel_t* self) { ys_channel_close(self); }\n";
+            out << "static inline void ys_" << slug << "_free(ys_channel_t* self) { ys_channel_free(self); }\n\n";
+        } else {
+            emit_list_wrappers(out, list_elem(lt));
+        }
+    }
 
     for (const auto& g : prog.globals) {
         if (!g.is_const || !g.init) continue;

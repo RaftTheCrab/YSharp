@@ -1,0 +1,5 @@
+// expect_error: E0305
+int main() {
+    Channel<ptr<int>> ch = Channel<ptr<int>>.bounded(2);
+    return 0;
+}

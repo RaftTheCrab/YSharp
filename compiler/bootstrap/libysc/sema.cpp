@@ -80,6 +80,14 @@ static std::string task_inner(const std::string& type) {
     return is_task_type(type) ? type.substr(5, type.size() - 6) : type;
 }
 
+static bool is_channel_type(const std::string& type) {
+    return type.size() > 9 && type.compare(0, 8, "Channel<") == 0 && type.back() == '>';
+}
+
+static std::string channel_inner(const std::string& type) {
+    return is_channel_type(type) ? type.substr(8, type.size() - 9) : type;
+}
+
 static bool is_handle_type(const std::string& type) {
     return type.size() > 8 && type.compare(0, 7, "Handle<") == 0 && type.back() == '>';
 }
@@ -110,6 +118,7 @@ static std::string canon_type(const std::string& t) {
     if (is_ptr_type(t)) return "ptr<" + canon_type(ptr_inner(t)) + ">";
     if (is_list_type(t)) return "List<" + canon_type(list_elem(t)) + ">";
     if (is_task_type(t)) return "Task<" + canon_type(task_inner(t)) + ">";
+    if (is_channel_type(t)) return "Channel<" + canon_type(channel_inner(t)) + ">";
     if (t == "int32") return "int";
     if (t == "float32") return "float";
     if (t == "str") return "string";
@@ -613,6 +622,7 @@ private:
     bool is_send_type(const std::string& type) const {
         if (is_ptr_type(type) || is_handle_type(type) || type == "Arena") return false;
         if (is_task_type(type)) return is_send_type(task_inner(type));
+        if (is_channel_type(type)) return is_send_type(channel_inner(type));
         if (is_result(type)) return is_send_type(result_ok(type)) && is_send_type(result_err(type));
         if (is_opt(type)) return is_send_type(opt_inner(type));
         if (is_list_type(type)) return is_send_type(list_elem(type));
@@ -642,6 +652,10 @@ private:
         if (is_opt(type)) return is_known_type(opt_inner(type));
         if (is_ptr_type(type)) return is_known_type(ptr_inner(type));
         if (is_task_type(type)) return is_known_type(task_inner(type));
+        if (is_channel_type(type)) {
+            std::string elem = channel_inner(type);
+            return elem != "void" && is_known_type(elem);
+        }
         if (is_list_type(type)) {
             std::string elem = list_elem(type);
             return elem != "void" && is_known_type(elem);
@@ -1517,7 +1531,7 @@ private:
                 return f->type;
             }
             case Expr::Kind::EnumInit: {
-                if (e.name == "Arena" || is_list_type(e.name)) {
+                if (e.name == "Arena" || is_list_type(e.name) || is_channel_type(e.name)) {
                     return check_builtin_assoc(e);
                 }
                 auto it = enums_.find(e.name);
@@ -1913,6 +1927,35 @@ private:
     }
 
     std::string check_builtin_assoc(Expr& e) {
+        if (is_channel_type(e.name)) {
+            std::string elem = channel_inner(e.name);
+            if (!is_send_type(elem)) {
+                diags_.error("E0305", e.span,
+                             "Channel element type '" + elem + "' must be Send (rule S11)");
+            }
+            if (e.variant == "bounded") {
+                if (e.args.size() != 1) {
+                    diags_.error("E0203", e.span, e.name + ".bounded() takes exactly 1 argument");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                } else {
+                    const CallArg& arg = e.args[0];
+                    if (arg.mode != PassMode::Borrow) {
+                        diags_.error("E0302", arg.span,
+                                     std::string("expected 'borrow' at call site, got '") +
+                                     mode_name(arg.mode) + "'");
+                    }
+                    std::string at = check_expr(*arg.value, "usize");
+                    check_assignable(*arg.value, at, "usize", arg.value->span,
+                                     "Channel.bounded() capacity");
+                }
+                e.kind = Expr::Kind::AssocCall;
+                e.resolved_type = e.name;
+                return e.name;
+            }
+            diags_.error("E0203", e.span,
+                         "type '" + e.name + "' has no associated function '" + e.variant + "'");
+            return "";
+        }
         if (e.name == "Arena") {
             if (e.variant == "new") {
                 if (e.args.size() != 1) {
@@ -2281,6 +2324,38 @@ private:
                 return task_inner(recv_type);
             }
             diags_.error("E0203", e.span, "type '" + recv_type + "' has no method '" + e.name + "'");
+            return "";
+        }
+        if (is_channel_type(recv_type)) {
+            std::string elem = channel_inner(recv_type);
+            check_mut_receiver(e, PassMode::Mut);
+            e.resolved_type = recv_type;
+            e.int_val = static_cast<int64_t>(PassMode::Mut);
+            if (e.name == "send") {
+                if (e.args.size() != 1) {
+                    diags_.error("E0203", e.span, recv_type + ".send() takes exactly 1 argument");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                } else {
+                    check_list_item_arg(e, 0, elem);
+                }
+                return "bool";
+            }
+            if (e.name == "recv" || e.name == "try_recv") {
+                if (!e.args.empty()) {
+                    diags_.error("E0203", e.span, recv_type + "." + e.name + "() takes no arguments");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                }
+                return elem + "?";
+            }
+            if (e.name == "close" || e.name == "free") {
+                if (!e.args.empty()) {
+                    diags_.error("E0203", e.span, recv_type + "." + e.name + "() takes no arguments");
+                    for (auto& a : e.args) check_expr(*a.value, "");
+                }
+                return "void";
+            }
+            diags_.error("E0203", e.span,
+                         "type '" + recv_type + "' has no method '" + e.name + "'");
             return "";
         }
         if (is_list_type(recv_type)) return check_list_method(e, recv_type);

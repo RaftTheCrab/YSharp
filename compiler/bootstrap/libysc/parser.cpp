@@ -847,14 +847,14 @@ std::unique_ptr<Expr> Parser::parse_primary() {
     }
     if (t.kind == TokenKind::Ident) {
         advance();
-        if (t.text == "List" && peek().kind == TokenKind::Lt) {
+        if ((t.text == "List" || t.text == "Channel") && peek().kind == TokenKind::Lt) {
             advance(); // '<'
             std::string inner = parse_base_type();
             expect(TokenKind::Gt, "'>'");
             auto e = std::make_unique<Expr>();
             e->kind = Expr::Kind::Var;
             e->span = t.span;
-            e->name = "List<" + inner + ">";
+            e->name = std::string(t.text) + "<" + inner + ">";
             return e;
         }
         if (match(TokenKind::LParen)) {

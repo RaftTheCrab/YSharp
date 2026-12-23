@@ -329,3 +329,160 @@ static inline void* ys_task_join(ys_task_t* t) {
     return t->state;
 }
 #endif
+
+// Channel<T>: thread-safe bounded FIFO queue (Win32 SRWLOCK/CV or pthread mutex/CV).
+typedef struct ys_channel {
+    uint8_t* buf;
+    size_t elem_size;
+    size_t cap;
+    size_t head;
+    size_t len;
+    bool closed;
+#ifdef _WIN32
+    SRWLOCK lock;
+    CONDITION_VARIABLE not_empty;
+    CONDITION_VARIABLE not_full;
+#else
+    pthread_mutex_t lock;
+    pthread_cond_t not_empty;
+    pthread_cond_t not_full;
+#endif
+} ys_channel_t;
+
+static inline ys_channel_t ys_channel_bounded(size_t elem_size, size_t cap) {
+    if (cap == 0) cap = 1;
+    ys_channel_t ch;
+    memset(&ch, 0, sizeof(ch));
+    ch.buf = (uint8_t*)ys_alloc(cap * elem_size);
+    ch.elem_size = elem_size;
+    ch.cap = cap;
+#ifdef _WIN32
+    InitializeSRWLock(&ch.lock);
+    InitializeConditionVariable(&ch.not_empty);
+    InitializeConditionVariable(&ch.not_full);
+#else
+    pthread_mutex_init(&ch.lock, NULL);
+    pthread_cond_init(&ch.not_empty, NULL);
+    pthread_cond_init(&ch.not_full, NULL);
+#endif
+    return ch;
+}
+
+static inline void ys_ch_lock(ys_channel_t* ch) {
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&ch->lock);
+#else
+    pthread_mutex_lock(&ch->lock);
+#endif
+}
+
+static inline void ys_ch_unlock(ys_channel_t* ch) {
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&ch->lock);
+#else
+    pthread_mutex_unlock(&ch->lock);
+#endif
+}
+
+static inline void ys_ch_wait_not_empty(ys_channel_t* ch) {
+#ifdef _WIN32
+    SleepConditionVariableSRW(&ch->not_empty, &ch->lock, INFINITE, 0);
+#else
+    pthread_cond_wait(&ch->not_empty, &ch->lock);
+#endif
+}
+
+static inline void ys_ch_wait_not_full(ys_channel_t* ch) {
+#ifdef _WIN32
+    SleepConditionVariableSRW(&ch->not_full, &ch->lock, INFINITE, 0);
+#else
+    pthread_cond_wait(&ch->not_full, &ch->lock);
+#endif
+}
+
+static inline void ys_ch_wake_empty(ys_channel_t* ch, bool all) {
+#ifdef _WIN32
+    if (all) WakeAllConditionVariable(&ch->not_empty);
+    else WakeConditionVariable(&ch->not_empty);
+#else
+    if (all) pthread_cond_broadcast(&ch->not_empty);
+    else pthread_cond_signal(&ch->not_empty);
+#endif
+}
+
+static inline void ys_ch_wake_full(ys_channel_t* ch, bool all) {
+#ifdef _WIN32
+    if (all) WakeAllConditionVariable(&ch->not_full);
+    else WakeConditionVariable(&ch->not_full);
+#else
+    if (all) pthread_cond_broadcast(&ch->not_full);
+    else pthread_cond_signal(&ch->not_full);
+#endif
+}
+
+static inline bool ys_channel_send(ys_channel_t* ch, const void* item) {
+    ys_ch_lock(ch);
+    while (ch->len == ch->cap && !ch->closed) ys_ch_wait_not_full(ch);
+    if (ch->closed) {
+        ys_ch_unlock(ch);
+        return false;
+    }
+    size_t tail = (ch->head + ch->len) % ch->cap;
+    memcpy(ch->buf + tail * ch->elem_size, item, ch->elem_size);
+    ch->len++;
+    ys_ch_wake_empty(ch, false);
+    ys_ch_unlock(ch);
+    return true;
+}
+
+static inline bool ys_channel_recv(ys_channel_t* ch, void* out) {
+    ys_ch_lock(ch);
+    while (ch->len == 0 && !ch->closed) ys_ch_wait_not_empty(ch);
+    if (ch->len == 0) {
+        ys_ch_unlock(ch);
+        return false;
+    }
+    memcpy(out, ch->buf + ch->head * ch->elem_size, ch->elem_size);
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->len--;
+    ys_ch_wake_full(ch, false);
+    ys_ch_unlock(ch);
+    return true;
+}
+
+static inline bool ys_channel_try_recv(ys_channel_t* ch, void* out) {
+    ys_ch_lock(ch);
+    if (ch->len == 0) {
+        ys_ch_unlock(ch);
+        return false;
+    }
+    memcpy(out, ch->buf + ch->head * ch->elem_size, ch->elem_size);
+    ch->head = (ch->head + 1) % ch->cap;
+    ch->len--;
+    ys_ch_wake_full(ch, false);
+    ys_ch_unlock(ch);
+    return true;
+}
+
+static inline void ys_channel_close(ys_channel_t* ch) {
+    ys_ch_lock(ch);
+    ch->closed = true;
+    ys_ch_wake_empty(ch, true);
+    ys_ch_wake_full(ch, true);
+    ys_ch_unlock(ch);
+}
+
+static inline void ys_channel_free(ys_channel_t* ch) {
+    if (!ch->buf) return;
+    free(ch->buf);
+    ch->buf = NULL;
+    ch->cap = 0;
+    ch->head = 0;
+    ch->len = 0;
+    ch->closed = true;
+#ifndef _WIN32
+    pthread_mutex_destroy(&ch->lock);
+    pthread_cond_destroy(&ch->not_empty);
+    pthread_cond_destroy(&ch->not_full);
+#endif
+}
