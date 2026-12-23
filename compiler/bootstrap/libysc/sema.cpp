@@ -47,6 +47,9 @@ public:
         for (const auto& sd : prog.structs) {
             structs_[sd.name] = &sd;
         }
+        for (const auto& ed : prog.enums) {
+            enums_[ed.name] = &ed;
+        }
         for (const auto& fn : prog.functions) {
             std::vector<PassMode> pmodes;
             std::vector<std::string> ptypes;
@@ -64,6 +67,9 @@ public:
         for (const auto& sd : prog.structs) {
             check_struct(sd);
         }
+        for (const auto& ed : prog.enums) {
+            check_enum(ed);
+        }
         for (auto& fn : prog.functions) {
             check_fn(fn);
         }
@@ -73,11 +79,36 @@ private:
     bool is_copy_type(const std::string& type) const {
         if (type == "int" || type == "bool") return true;
         auto it = structs_.find(type);
-        return it != structs_.end() && it->second->is_copy;
+        if (it != structs_.end()) return it->second->is_copy;
+        auto eit = enums_.find(type);
+        return eit != enums_.end() && eit->second->is_copy;
     }
 
     bool is_known_type(const std::string& type) const {
-        return type == "int" || type == "bool" || type == "void" || structs_.count(type) > 0;
+        return type == "int" || type == "bool" || type == "void" ||
+               structs_.count(type) > 0 || enums_.count(type) > 0;
+    }
+
+    const EnumVariant* find_variant(const std::string& enum_name, const std::string& variant) const {
+        auto it = enums_.find(enum_name);
+        if (it == enums_.end()) return nullptr;
+        for (const auto& v : it->second->variants) {
+            if (v.name == variant) return &v;
+        }
+        return nullptr;
+    }
+
+    void check_enum(const EnumDecl& ed) {
+        for (const auto& v : ed.variants) {
+            for (const auto& pt : v.payload_types) {
+                if (!is_known_type(pt)) {
+                    diags_.error("E0203", v.span, "unknown payload type '" + pt + "'");
+                } else if (ed.is_copy && !is_copy_type(pt)) {
+                    diags_.error("E0204", v.span,
+                                 "copy enum '" + ed.name + "' cannot contain non-copy payload '" + pt + "'");
+                }
+            }
+        }
     }
 
     const FieldDecl* find_field(const std::string& struct_name, const std::string& field) const {
@@ -245,6 +276,73 @@ private:
                 merge_scopes(after_then, after_else);
                 break;
             }
+            case Stmt::Kind::Match: {
+                std::string et = check_expr(*s.expr, "");
+                auto it = enums_.find(et);
+                if (it == enums_.end()) {
+                    if (!et.empty()) {
+                        diags_.error("E0201", s.expr->span,
+                                     "match scrutinee must be an enum, got '" + et + "'");
+                    }
+                    return;
+                }
+                s.name = et;
+                const EnumDecl* ed = it->second;
+                std::unordered_set<std::string> covered;
+                bool has_wildcard = false;
+
+                std::vector<Scope> before = scopes_;
+                std::vector<Scope> merged;
+                bool first = true;
+
+                for (auto& arm : s.arms) {
+                    scopes_ = before;
+                    push_scope();
+                    if (arm.is_wildcard) {
+                        has_wildcard = true;
+                    } else {
+                        const EnumVariant* v = find_variant(ed->name, arm.variant);
+                        if (!v) {
+                            diags_.error("E0203", arm.span,
+                                         "enum '" + ed->name + "' has no variant '" + arm.variant + "'");
+                        } else {
+                            covered.insert(v->name);
+                            if (arm.bindings.size() != v->payload_types.size()) {
+                                diags_.error("E0201", arm.span,
+                                             "variant '" + v->name + "' expects " +
+                                             std::to_string(v->payload_types.size()) + " binding(s)");
+                            } else {
+                                for (size_t i = 0; i < arm.bindings.size(); ++i) {
+                                    declare(arm.bindings[i], {v->payload_types[i], true, InitState::Init});
+                                }
+                            }
+                        }
+                    }
+                    for (auto& child : arm.body) check_stmt(*child);
+                    pop_scope();
+                    if (first) {
+                        merged = scopes_;
+                        first = false;
+                    } else {
+                        std::vector<Scope> cur = scopes_;
+                        scopes_ = merged;
+                        merge_scopes(merged, cur);
+                        merged = scopes_;
+                    }
+                }
+                scopes_ = first ? before : merged;
+
+                if (!has_wildcard) {
+                    for (const auto& v : ed->variants) {
+                        if (!covered.count(v.name)) {
+                            diags_.error("E0401", s.span,
+                                         "non-exhaustive match on '" + ed->name +
+                                         "': missing variant '" + v.name + "'");
+                        }
+                    }
+                }
+                break;
+            }
             case Stmt::Kind::While: {
                 std::string ct = check_expr(*s.expr, "bool");
                 if (!ct.empty() && ct != "bool") {
@@ -310,6 +408,23 @@ private:
                 return v->type;
             }
             case Expr::Kind::FieldAccess: {
+                // Unit enum variant access (e.g. `Shape.Empty`) arrives as FieldAccess.
+                if (e.lhs->kind == Expr::Kind::Var && enums_.count(e.lhs->name)) {
+                    const EnumVariant* v = find_variant(e.lhs->name, e.name);
+                    if (!v) {
+                        diags_.error("E0203", e.span,
+                                     "enum '" + e.lhs->name + "' has no variant '" + e.name + "'");
+                        return "";
+                    }
+                    if (!v->payload_types.empty()) {
+                        diags_.error("E0201", e.span,
+                                     "variant '" + e.name + "' requires payload arguments");
+                    }
+                    e.kind = Expr::Kind::EnumInit;
+                    e.name = e.lhs->name;
+                    e.variant = v->name;
+                    return e.name;
+                }
                 std::string obj_type = check_expr(*e.lhs, "");
                 if (obj_type.empty()) return "";
                 const FieldDecl* f = find_field(obj_type, e.name);
@@ -319,6 +434,34 @@ private:
                     return "";
                 }
                 return f->type;
+            }
+            case Expr::Kind::EnumInit: {
+                auto it = enums_.find(e.name);
+                if (it == enums_.end()) {
+                    diags_.error("E0203", e.span, "unknown enum '" + e.name + "'");
+                    return "";
+                }
+                const EnumVariant* v = find_variant(e.name, e.variant);
+                if (!v) {
+                    diags_.error("E0203", e.span,
+                                 "enum '" + e.name + "' has no variant '" + e.variant + "'");
+                    return e.name;
+                }
+                if (e.args.size() != v->payload_types.size()) {
+                    diags_.error("E0201", e.span,
+                                 "wrong payload count for '" + e.name + "." + e.variant + "'");
+                    return e.name;
+                }
+                for (size_t i = 0; i < e.args.size(); ++i) {
+                    std::string at = check_expr(*e.args[i].value, v->payload_types[i]);
+                    if (!at.empty() && at != v->payload_types[i]) {
+                        diags_.error("E0201", e.args[i].value->span,
+                                     "payload type mismatch: expected '" + v->payload_types[i] +
+                                     "', got '" + at + "'");
+                    }
+                    maybe_move_from_expr(*e.args[i].value, v->payload_types[i]);
+                }
+                return e.name;
             }
             case Expr::Kind::StructLit: {
                 auto it = structs_.find(expected);
@@ -455,6 +598,7 @@ private:
 
     DiagList& diags_;
     std::unordered_map<std::string, const StructDecl*> structs_;
+    std::unordered_map<std::string, const EnumDecl*> enums_;
     std::unordered_map<std::string, FnSig> fns_;
     std::vector<Scope> scopes_;
     std::string current_ret_;

@@ -10,12 +10,7 @@
 namespace ysc {
 
 struct Expr;
-
-struct FieldInit {
-    std::string name;
-    SourceSpan span;
-    std::unique_ptr<Expr> value;
-};
+struct Stmt;
 
 enum class PassMode { Borrow, Mut, Take };
 
@@ -25,14 +20,21 @@ struct CallArg {
     std::unique_ptr<Expr> value;
 };
 
+struct FieldInit {
+    std::string name;
+    SourceSpan span;
+    std::unique_ptr<Expr> value;
+};
+
 struct Expr {
-    enum class Kind { IntLit, BoolLit, Var, Unary, Binary, Call, FieldAccess, StructLit };
+    enum class Kind { IntLit, BoolLit, Var, Unary, Binary, Call, FieldAccess, StructLit, EnumInit };
 
     Kind kind;
     SourceSpan span;
     int64_t int_val = 0;
     bool bool_val = false;
-    std::string name;           // var/callee/field name, or resolved struct type for StructLit
+    std::string name;           // var/callee/field name, resolved struct type, or enum name
+    std::string variant;        // variant name for EnumInit
     std::string op;
     std::unique_ptr<Expr> lhs;
     std::unique_ptr<Expr> rhs;
@@ -40,20 +42,29 @@ struct Expr {
     std::vector<FieldInit> fields;
 };
 
+struct MatchArm {
+    bool is_wildcard = false;
+    std::string variant;
+    std::vector<std::string> bindings;
+    SourceSpan span;
+    std::vector<std::unique_ptr<Stmt>> body;
+};
+
 struct Stmt {
-    enum class Kind { VarDecl, Assign, If, While, ForRange, Return, Break, Continue, ExprStmt };
+    enum class Kind { VarDecl, Assign, If, While, ForRange, Match, Return, Break, Continue, ExprStmt };
 
     Kind kind;
     SourceSpan span;
     bool is_const = false;
     std::string type;
-    std::string name;
+    std::string name;           // var name, or resolved enum type for Match
     std::string field;          // non-empty for field assignment (p.x = ...)
     std::string op;
     std::unique_ptr<Expr> expr;
     std::unique_ptr<Expr> end_expr;
     std::vector<std::unique_ptr<Stmt>> body;
     std::vector<std::unique_ptr<Stmt>> else_body;
+    std::vector<MatchArm> arms;
 };
 
 struct FieldDecl {
@@ -67,6 +78,19 @@ struct StructDecl {
     std::string name;
     SourceSpan span;
     std::vector<FieldDecl> fields;
+};
+
+struct EnumVariant {
+    std::string name;
+    SourceSpan span;
+    std::vector<std::string> payload_types;
+};
+
+struct EnumDecl {
+    bool is_copy = false;
+    std::string name;
+    SourceSpan span;
+    std::vector<EnumVariant> variants;
 };
 
 struct Param {
@@ -86,6 +110,7 @@ struct FnDecl {
 
 struct Program {
     std::vector<StructDecl> structs;
+    std::vector<EnumDecl> enums;
     std::vector<FnDecl> functions;
 };
 

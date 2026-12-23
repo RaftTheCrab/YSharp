@@ -1,0 +1,21 @@
+// expect_exit: 12
+copy enum Shape {
+    Circle(int radius),
+    Rect(int w, int h),
+    Empty,
+}
+
+int area(Shape s) {
+    match s {
+        Circle(r) => return r * r * 3;
+        Rect(w, h) => return w * h;
+        Empty => return 0;
+    }
+    return 0;
+}
+
+int main() {
+    Shape box = Shape.Rect(3, 4);
+    Shape none_shape = Shape.Empty;
+    return area(box) + area(none_shape);
+}

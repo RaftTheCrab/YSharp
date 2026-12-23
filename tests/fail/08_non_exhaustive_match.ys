@@ -1,0 +1,17 @@
+// expect_error: E0401
+copy enum Shape {
+    Circle(int radius),
+    Rect(int w, int h),
+}
+
+int area(Shape s) {
+    match s {
+        Circle(r) => return r * r;
+    }
+    return 0;
+}
+
+int main() {
+    Shape c = Shape.Circle(2);
+    return area(c);
+}

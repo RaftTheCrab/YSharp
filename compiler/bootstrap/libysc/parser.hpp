@@ -21,6 +21,7 @@ private:
     void sync_stmt();
 
     StructDecl parse_struct(bool is_copy);
+    EnumDecl parse_enum(bool is_copy);
     FnDecl parse_fn();
     std::vector<std::unique_ptr<Stmt>> parse_block();
     std::unique_ptr<Stmt> parse_stmt();

@@ -1,6 +1,7 @@
 #include "codegen_c.hpp"
 
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace ysc {
@@ -43,6 +44,8 @@ static const char* checked_assign_helper(const std::string& op) {
 // Tracks `mut` parameters in the current function so reads/writes lower via pointer.
 struct EmitCtx {
     std::unordered_set<std::string> mut_params;
+    const std::unordered_map<std::string, const EnumDecl*>* enums = nullptr;
+    int tmp_counter = 0;
 };
 
 static void emit_expr(std::ostringstream& out, const Expr& e, const EmitCtx& ctx) {
@@ -71,6 +74,19 @@ static void emit_expr(std::ostringstream& out, const Expr& e, const EmitCtx& ctx
                 if (i > 0) out << ", ";
                 out << "." << e.fields[i].name << " = ";
                 emit_expr(out, *e.fields[i].value, ctx);
+            }
+            out << " }";
+            break;
+        case Expr::Kind::EnumInit:
+            out << "(ys_" << e.name << "){ .tag = ys_" << e.name << "_" << e.variant;
+            if (!e.args.empty()) {
+                out << ", .data." << e.variant << " = { ";
+                for (size_t i = 0; i < e.args.size(); ++i) {
+                    if (i > 0) out << ", ";
+                    out << "._" << i << " = ";
+                    emit_expr(out, *e.args[i].value, ctx);
+                }
+                out << " }";
             }
             out << " }";
             break;
@@ -120,7 +136,7 @@ static void emit_indent(std::ostringstream& out, int depth) {
     for (int i = 0; i < depth; ++i) out << "    ";
 }
 
-static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, const EmitCtx& ctx) {
+static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx& ctx) {
     out << "#line " << s.span.line << " \"" << escape_line_path(s.span.file) << "\"\n";
     emit_indent(out, depth);
 
@@ -168,6 +184,53 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, const E
             }
             out << "\n";
             break;
+        case Stmt::Kind::Match: {
+            std::string tmp = "_ys_m" + std::to_string(ctx.tmp_counter++);
+            out << "{\n";
+            emit_indent(out, depth + 1);
+            out << "ys_" << s.name << " " << tmp << " = ";
+            emit_expr(out, *s.expr, ctx);
+            out << ";\n";
+            emit_indent(out, depth + 1);
+            out << "switch (" << tmp << ".tag) {\n";
+
+            const EnumDecl* ed = nullptr;
+            if (ctx.enums) {
+                auto it = ctx.enums->find(s.name);
+                if (it != ctx.enums->end()) ed = it->second;
+            }
+
+            for (const auto& arm : s.arms) {
+                emit_indent(out, depth + 2);
+                if (arm.is_wildcard) {
+                    out << "default: {\n";
+                } else {
+                    out << "case ys_" << s.name << "_" << arm.variant << ": {\n";
+                    if (ed) {
+                        for (const auto& v : ed->variants) {
+                            if (v.name != arm.variant) continue;
+                            for (size_t i = 0; i < arm.bindings.size(); ++i) {
+                                emit_indent(out, depth + 3);
+                                out << "const " << map_type(v.payload_types[i]) << " "
+                                    << arm.bindings[i] << " = " << tmp << ".data."
+                                    << arm.variant << "._" << i << ";\n";
+                            }
+                            break;
+                        }
+                    }
+                }
+                for (const auto& child : arm.body) emit_stmt(out, *child, depth + 3, ctx);
+                emit_indent(out, depth + 3);
+                out << "break;\n";
+                emit_indent(out, depth + 2);
+                out << "}\n";
+            }
+            emit_indent(out, depth + 1);
+            out << "}\n";
+            emit_indent(out, depth);
+            out << "}\n";
+            break;
+        }
         case Stmt::Kind::While:
             out << "while (";
             emit_expr(out, *s.expr, ctx);
@@ -239,6 +302,36 @@ std::string emit_c17(const Program& prog) {
         out << "} ys_" << sd.name << ";\n\n";
     }
 
+    std::unordered_map<std::string, const EnumDecl*> enum_map;
+    for (const auto& ed : prog.enums) {
+        enum_map[ed.name] = &ed;
+        out << "typedef enum {\n";
+        for (size_t i = 0; i < ed.variants.size(); ++i) {
+            out << "    ys_" << ed.name << "_" << ed.variants[i].name << " = " << i << ",\n";
+        }
+        out << "} ys_" << ed.name << "_Tag;\n\n";
+
+        out << "typedef struct ys_" << ed.name << " {\n";
+        out << "    ys_" << ed.name << "_Tag tag;\n";
+        bool has_payload = false;
+        for (const auto& v : ed.variants) {
+            if (!v.payload_types.empty()) { has_payload = true; break; }
+        }
+        if (has_payload) {
+            out << "    union {\n";
+            for (const auto& v : ed.variants) {
+                if (v.payload_types.empty()) continue;
+                out << "        struct { ";
+                for (size_t i = 0; i < v.payload_types.size(); ++i) {
+                    out << map_type(v.payload_types[i]) << " _" << i << "; ";
+                }
+                out << "} " << v.name << ";\n";
+            }
+            out << "    } data;\n";
+        }
+        out << "} ys_" << ed.name << ";\n\n";
+    }
+
     // Forward declarations allow calling functions defined later in the file.
     for (const auto& fn : prog.functions) {
         if (fn.name == "main") continue;
@@ -249,6 +342,7 @@ std::string emit_c17(const Program& prog) {
 
     for (const auto& fn : prog.functions) {
         EmitCtx ctx;
+        ctx.enums = &enum_map;
         for (const auto& p : fn.params) {
             if (p.mode == PassMode::Mut) ctx.mut_params.insert(p.name);
         }

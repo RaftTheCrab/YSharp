@@ -73,9 +73,12 @@ Program Parser::parse_program() {
     Program prog;
     while (peek().kind != TokenKind::Eof) {
         if (match(TokenKind::KwCopy)) {
-            prog.structs.push_back(parse_struct(true));
+            if (peek().kind == TokenKind::KwEnum) prog.enums.push_back(parse_enum(true));
+            else prog.structs.push_back(parse_struct(true));
         } else if (peek().kind == TokenKind::KwStruct) {
             prog.structs.push_back(parse_struct(false));
+        } else if (peek().kind == TokenKind::KwEnum) {
+            prog.enums.push_back(parse_enum(false));
         } else if (peek().kind == TokenKind::Ident) {
             prog.functions.push_back(parse_fn());
         } else {
@@ -84,6 +87,39 @@ Program Parser::parse_program() {
         }
     }
     return prog;
+}
+
+EnumDecl Parser::parse_enum(bool is_copy) {
+    EnumDecl ed;
+    ed.is_copy = is_copy;
+    expect(TokenKind::KwEnum, "'enum'");
+    const Token& name = expect(TokenKind::Ident, "enum name");
+    ed.name = std::string(name.text);
+    ed.span = name.span;
+
+    expect(TokenKind::LBrace, "'{'");
+    while (peek().kind != TokenKind::RBrace && peek().kind != TokenKind::Eof) {
+        const Token& vname = expect(TokenKind::Ident, "variant name");
+        EnumVariant v;
+        v.name = std::string(vname.text);
+        v.span = vname.span;
+        if (match(TokenKind::LParen)) {
+            if (peek().kind != TokenKind::RParen) {
+                while (true) {
+                    const Token& ptype = expect(TokenKind::Ident, "payload type");
+                    // Optional payload field name (e.g. `Circle(int radius)`).
+                    if (peek().kind == TokenKind::Ident) advance();
+                    v.payload_types.push_back(std::string(ptype.text));
+                    if (!match(TokenKind::Comma)) break;
+                }
+            }
+            expect(TokenKind::RParen, "')'");
+        }
+        ed.variants.push_back(std::move(v));
+        match(TokenKind::Comma);
+    }
+    expect(TokenKind::RBrace, "'}'");
+    return ed;
 }
 
 StructDecl Parser::parse_struct(bool is_copy) {
@@ -183,6 +219,44 @@ std::unique_ptr<Stmt> Parser::parse_stmt() {
                 s->else_body = parse_block();
             }
         }
+        return s;
+    }
+
+    if (match(TokenKind::KwMatch)) {
+        auto s = std::make_unique<Stmt>();
+        s->kind = Stmt::Kind::Match;
+        s->span = tokens_[pos_ - 1].span;
+        s->expr = parse_expr();
+        expect(TokenKind::LBrace, "'{'");
+        while (peek().kind != TokenKind::RBrace && peek().kind != TokenKind::Eof) {
+            MatchArm arm;
+            const Token& pat = expect(TokenKind::Ident, "pattern");
+            arm.span = pat.span;
+            if (pat.text == "_") {
+                arm.is_wildcard = true;
+            } else {
+                arm.variant = std::string(pat.text);
+                if (match(TokenKind::LParen)) {
+                    if (peek().kind != TokenKind::RParen) {
+                        while (true) {
+                            const Token& b = expect(TokenKind::Ident, "binding name");
+                            arm.bindings.push_back(std::string(b.text));
+                            if (!match(TokenKind::Comma)) break;
+                        }
+                    }
+                    expect(TokenKind::RParen, "')'");
+                }
+            }
+            expect(TokenKind::FatArrow, "'=>'");
+            if (peek().kind == TokenKind::LBrace) {
+                arm.body = parse_block();
+            } else {
+                auto single = parse_stmt();
+                if (single) arm.body.push_back(std::move(single));
+            }
+            s->arms.push_back(std::move(arm));
+        }
+        expect(TokenKind::RBrace, "'}'");
         return s;
     }
 
@@ -300,7 +374,28 @@ std::unique_ptr<Expr> Parser::parse_postfix() {
     if (!e) return nullptr;
 
     while (match(TokenKind::Dot)) {
-        const Token& field = expect(TokenKind::Ident, "field name");
+        const Token& field = expect(TokenKind::Ident, "field or variant name");
+        if (match(TokenKind::LParen) && e->kind == Expr::Kind::Var) {
+            auto init = std::make_unique<Expr>();
+            init->kind = Expr::Kind::EnumInit;
+            init->span = field.span;
+            init->name = e->name;
+            init->variant = std::string(field.text);
+            if (peek().kind != TokenKind::RParen) {
+                while (true) {
+                    PassMode mode = PassMode::Borrow;
+                    SourceSpan arg_span = peek().span;
+                    if (match(TokenKind::KwMut)) mode = PassMode::Mut;
+                    else if (match(TokenKind::KwTake)) mode = PassMode::Take;
+                    auto arg = parse_expr();
+                    if (arg) init->args.push_back({mode, arg_span, std::move(arg)});
+                    if (!match(TokenKind::Comma)) break;
+                }
+            }
+            expect(TokenKind::RParen, "')'");
+            e = std::move(init);
+            continue;
+        }
         auto access = std::make_unique<Expr>();
         access->kind = Expr::Kind::FieldAccess;
         access->span = field.span;

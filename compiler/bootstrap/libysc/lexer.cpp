@@ -8,6 +8,8 @@ static TokenKind lookup_keyword(std::string_view text) {
     if (text == "const")    return TokenKind::KwConst;
     if (text == "copy")     return TokenKind::KwCopy;
     if (text == "struct")   return TokenKind::KwStruct;
+    if (text == "enum")     return TokenKind::KwEnum;
+    if (text == "match")    return TokenKind::KwMatch;
     if (text == "mut")      return TokenKind::KwMut;
     if (text == "take")     return TokenKind::KwTake;
     if (text == "return")   return TokenKind::KwReturn;
@@ -124,6 +126,7 @@ std::vector<Token> Lexer::tokenize() {
         };
 
         if (c == '=' && n == '=') { push2(TokenKind::EqEq); continue; }
+        if (c == '=' && n == '>') { push2(TokenKind::FatArrow); continue; }
         if (c == '!' && n == '=') { push2(TokenKind::NotEq); continue; }
         if (c == '<' && n == '=') { push2(TokenKind::LtEq); continue; }
         if (c == '>' && n == '=') { push2(TokenKind::GtEq); continue; }
