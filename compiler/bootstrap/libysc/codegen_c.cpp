@@ -111,7 +111,17 @@ static const char* checked_assign_helper(const std::string& op, const std::strin
     return nullptr;
 }
 
-// Tracks `mut` parameters and hoisted pre-statements (for `try` and `else |e|`).
+static bool is_droppable_type(const std::string& t) {
+    return t == "Arena" || is_list_type(t);
+}
+
+struct DropVar {
+    std::string name;
+    std::string type;
+};
+
+// Tracks `mut` parameters, droppable locals for scope-exit cleanup,
+// and hoisted pre-statements (for `try`, `else |e|`, and `take` moves).
 struct EmitCtx {
     std::unordered_set<std::string> mut_params;
     const std::unordered_map<std::string, const EnumDecl*>* enums = nullptr;
@@ -119,10 +129,62 @@ struct EmitCtx {
     std::string current_ret;
     std::ostringstream* pre = nullptr;
     int depth = 1;
+    std::vector<std::vector<DropVar>> drop_scopes;
+    std::vector<size_t> loop_scope_depths;
+
+    bool has_drop_vars() const {
+        for (const auto& sc : drop_scopes) {
+            if (!sc.empty()) return true;
+        }
+        return false;
+    }
+
+    std::string find_drop_type(const std::string& name) const {
+        for (size_t i = drop_scopes.size(); i-- > 0;) {
+            const auto& sc = drop_scopes[i];
+            for (size_t j = sc.size(); j-- > 0;) {
+                if (sc[j].name == name) return sc[j].type;
+            }
+        }
+        return "";
+    }
 };
 
 static void emit_indent(std::ostringstream& out, int depth);
 static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx);
+
+static void emit_drop_var(std::ostringstream& out, const DropVar& v, int depth) {
+    emit_indent(out, depth);
+    if (v.type == "Arena") out << "ys_arena_free(&" << v.name << ");\n";
+    else out << "ys_list_free(&" << v.name << ");\n";
+}
+
+static void emit_drops_from(std::ostringstream& out, const EmitCtx& ctx,
+                            size_t from_scope, int depth,
+                            const std::string& skip_var = "") {
+    for (size_t i = ctx.drop_scopes.size(); i-- > from_scope;) {
+        const auto& sc = ctx.drop_scopes[i];
+        for (size_t j = sc.size(); j-- > 0;) {
+            if (!skip_var.empty() && sc[j].name == skip_var) continue;
+            emit_drop_var(out, sc[j], depth);
+        }
+    }
+}
+
+static std::string emit_take_move_if_droppable(const Expr& val, EmitCtx& ctx) {
+    if (ctx.pre && val.kind == Expr::Kind::Var) {
+        std::string dt = ctx.find_drop_type(val.name);
+        if (!dt.empty()) {
+            std::string mtmp = "_ys_mv" + std::to_string(ctx.tmp_counter++);
+            emit_indent(*ctx.pre, ctx.depth);
+            *ctx.pre << map_type(dt) << " " << mtmp << " = " << val.name << ";\n";
+            emit_indent(*ctx.pre, ctx.depth);
+            *ctx.pre << val.name << " = (" << map_type(dt) << "){ 0 };\n";
+            return mtmp;
+        }
+    }
+    return "";
+}
 
 static std::string escape_c_string(const std::string& raw) {
     std::string out;
@@ -271,8 +333,13 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
                 emit_indent(*ctx.pre, ctx.depth);
                 *ctx.pre << map_type(e.name) << " " << rtmp << " = " << rhs_ss.str() << ";\n";
                 emit_indent(*ctx.pre, ctx.depth);
-                *ctx.pre << "if (!" << rtmp << ".is_ok) return (" << map_type(ctx.current_ret)
+                *ctx.pre << "if (!" << rtmp << ".is_ok) {\n";
+                emit_drops_from(*ctx.pre, ctx, 0, ctx.depth + 1);
+                emit_indent(*ctx.pre, ctx.depth + 1);
+                *ctx.pre << "return (" << map_type(ctx.current_ret)
                          << "){ .is_ok = false, .data.err = " << rtmp << ".data.err };\n";
+                emit_indent(*ctx.pre, ctx.depth);
+                *ctx.pre << "}\n";
             }
             if (ok_t != "void") {
                 out << rtmp << ".data.ok";
@@ -436,6 +503,10 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
                         emit_expr(out, *arg.value, ctx);
                         out << ")";
                     }
+                } else if (arg.mode == PassMode::Take) {
+                    std::string mtmp = emit_take_move_if_droppable(*arg.value, ctx);
+                    if (!mtmp.empty()) out << mtmp;
+                    else emit_expr(out, *arg.value, ctx);
                 } else {
                     emit_expr(out, *arg.value, ctx);
                 }
@@ -477,6 +548,10 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
                         emit_expr(out, *arg.value, ctx);
                         out << ")";
                     }
+                } else if (arg.mode == PassMode::Take) {
+                    std::string mtmp = emit_take_move_if_droppable(*arg.value, ctx);
+                    if (!mtmp.empty()) out << mtmp;
+                    else emit_expr(out, *arg.value, ctx);
                 } else {
                     emit_expr(out, *arg.value, ctx);
                 }
@@ -488,6 +563,27 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
 
 static void emit_indent(std::ostringstream& out, int depth) {
     for (int i = 0; i < depth; ++i) out << "    ";
+}
+
+static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx& ctx);
+
+static bool block_always_exits(const std::vector<std::unique_ptr<Stmt>>& stmts) {
+    if (stmts.empty()) return false;
+    Stmt::Kind k = stmts.back()->kind;
+    return k == Stmt::Kind::Return || k == Stmt::Kind::Fail ||
+           k == Stmt::Kind::Break || k == Stmt::Kind::Continue;
+}
+
+static void emit_scoped_block(std::ostringstream& out,
+                              const std::vector<std::unique_ptr<Stmt>>& stmts,
+                              int depth, EmitCtx& ctx, bool is_loop = false) {
+    size_t idx = ctx.drop_scopes.size();
+    ctx.drop_scopes.emplace_back();
+    if (is_loop) ctx.loop_scope_depths.push_back(idx);
+    for (const auto& child : stmts) emit_stmt(out, *child, depth, ctx);
+    if (is_loop) ctx.loop_scope_depths.pop_back();
+    if (!block_always_exits(stmts)) emit_drops_from(out, ctx, idx, depth);
+    ctx.drop_scopes.pop_back();
 }
 
 static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx& ctx) {
@@ -520,6 +616,18 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                 body << " = { .has_value = false }";
             }
             body << ";\n";
+            if (!s.is_const && is_droppable_type(s.type)) {
+                if (s.expr && s.expr->kind == Expr::Kind::Var && s.expr->name != s.name) {
+                    std::string dt = ctx.find_drop_type(s.expr->name);
+                    if (!dt.empty()) {
+                        emit_indent(body, depth);
+                        body << s.expr->name << " = (" << map_type(dt) << "){ 0 };\n";
+                    }
+                }
+                if (!ctx.drop_scopes.empty()) {
+                    ctx.drop_scopes.back().push_back({s.name, s.type});
+                }
+            }
             break;
         case Stmt::Kind::Assign: {
             bool is_mut_param = ctx.mut_params.count(s.name) > 0;
@@ -571,12 +679,12 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                 emit_indent(body, depth + 2);
                 body << "const " << map_type(s.unwrap_type) << " " << s.unwrap_binding
                      << " = " << tmp << ".value;\n";
-                for (const auto& child : s.body) emit_stmt(body, *child, depth + 2, ctx);
+                emit_scoped_block(body, s.body, depth + 2, ctx);
                 emit_indent(body, depth + 1);
                 body << "}";
                 if (!s.else_body.empty()) {
                     body << " else {\n";
-                    for (const auto& child : s.else_body) emit_stmt(body, *child, depth + 2, ctx);
+                    emit_scoped_block(body, s.else_body, depth + 2, ctx);
                     emit_indent(body, depth + 1);
                     body << "}";
                 }
@@ -588,12 +696,12 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             body << "if (";
             emit_expr(body, *s.expr, ctx);
             body << ") {\n";
-            for (const auto& child : s.body) emit_stmt(body, *child, depth + 1, ctx);
+            emit_scoped_block(body, s.body, depth + 1, ctx);
             emit_indent(body, depth);
             body << "}";
             if (!s.else_body.empty()) {
                 body << " else {\n";
-                for (const auto& child : s.else_body) emit_stmt(body, *child, depth + 1, ctx);
+                emit_scoped_block(body, s.else_body, depth + 1, ctx);
                 emit_indent(body, depth);
                 body << "}";
             }
@@ -634,7 +742,7 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                         }
                     }
                 }
-                for (const auto& child : arm.body) emit_stmt(body, *child, depth + 3, ctx);
+                emit_scoped_block(body, arm.body, depth + 3, ctx);
                 emit_indent(body, depth + 3);
                 body << "break;\n";
                 emit_indent(body, depth + 2);
@@ -650,7 +758,7 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             body << "while (";
             emit_expr(body, *s.expr, ctx);
             body << ") {\n";
-            for (const auto& child : s.body) emit_stmt(body, *child, depth + 1, ctx);
+            emit_scoped_block(body, s.body, depth + 1, ctx, true);
             emit_indent(body, depth);
             body << "}\n";
             break;
@@ -660,7 +768,7 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             body << "; " << s.name << " < ";
             emit_expr(body, *s.end_expr, ctx);
             body << "; ++" << s.name << ") {\n";
-            for (const auto& child : s.body) emit_stmt(body, *child, depth + 1, ctx);
+            emit_scoped_block(body, s.body, depth + 1, ctx, true);
             emit_indent(body, depth);
             body << "}\n";
             break;
@@ -683,7 +791,7 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                 emit_indent(body, depth + 2);
                 body << ct << "* " << s.name << " = ys_" << slug << "_at(" << ltmp << ", " << itmp << ", " << loc << ");\n";
                 ctx.mut_params.insert(s.name);
-                for (const auto& child : s.body) emit_stmt(body, *child, depth + 2, ctx);
+                emit_scoped_block(body, s.body, depth + 2, ctx, true);
                 if (!was_mut) ctx.mut_params.erase(s.name);
                 emit_indent(body, depth + 1);
                 body << "}\n";
@@ -696,7 +804,7 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                 body << "for (size_t " << itmp << " = 0; " << itmp << " < ys_list_len(&" << ltmp << "); ++" << itmp << ") {\n";
                 emit_indent(body, depth + 2);
                 body << "const " << ct << " " << s.name << " = *ys_" << slug << "_get_ptr(&" << ltmp << ", " << itmp << ", " << loc << ");\n";
-                for (const auto& child : s.body) emit_stmt(body, *child, depth + 2, ctx);
+                emit_scoped_block(body, s.body, depth + 2, ctx, true);
                 emit_indent(body, depth + 1);
                 body << "}\n";
             }
@@ -704,8 +812,13 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
             body << "}\n";
             break;
         }
-        case Stmt::Kind::Return:
+        case Stmt::Kind::Return: {
+            bool has_drops = ctx.has_drop_vars();
             if (!s.expr && is_res(ctx.current_ret)) {
+                if (has_drops) {
+                    emit_drops_from(body, ctx, 0, depth);
+                    emit_indent(body, depth);
+                }
                 body << "return (" << map_type(ctx.current_ret) << "){ .is_ok = true };\n";
                 break;
             }
@@ -713,34 +826,85 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
                 std::ostringstream val_ss;
                 emit_expr_raw(val_ss, *s.expr, ctx);
                 if (res_ok(ctx.current_ret) == "void") {
+                    if (has_drops) {
+                        emit_drops_from(body, ctx, 0, depth);
+                        emit_indent(body, depth);
+                    }
                     body << "return (" << map_type(ctx.current_ret) << "){ .is_ok = true };\n";
+                } else if (has_drops) {
+                    std::string rtmp = "_ys_ret" + std::to_string(ctx.tmp_counter++);
+                    body << map_type(res_ok(ctx.current_ret)) << " " << rtmp << " = " << val_ss.str() << ";\n";
+                    emit_drops_from(body, ctx, 0, depth);
+                    emit_indent(body, depth);
+                    body << "return (" << map_type(ctx.current_ret)
+                         << "){ .is_ok = true, .data.ok = " << rtmp << " };\n";
                 } else {
                     body << "return (" << map_type(ctx.current_ret)
                          << "){ .is_ok = true, .data.ok = " << val_ss.str() << " };\n";
                 }
                 break;
             }
-            body << "return";
-            if (s.expr) {
-                body << " ";
-                emit_expr(body, *s.expr, ctx);
+            if (!s.expr) {
+                if (has_drops) {
+                    emit_drops_from(body, ctx, 0, depth);
+                    emit_indent(body, depth);
+                }
+                body << "return;\n";
+                break;
             }
+            if (has_drops) {
+                if (s.expr->kind == Expr::Kind::Var && is_droppable_type(ctx.current_ret)) {
+                    emit_drops_from(body, ctx, 0, depth, s.expr->name);
+                    emit_indent(body, depth);
+                    body << "return " << s.expr->name << ";\n";
+                } else {
+                    std::string rtmp = "_ys_ret" + std::to_string(ctx.tmp_counter++);
+                    body << map_type(ctx.current_ret) << " " << rtmp << " = ";
+                    emit_expr(body, *s.expr, ctx);
+                    body << ";\n";
+                    emit_drops_from(body, ctx, 0, depth);
+                    emit_indent(body, depth);
+                    body << "return " << rtmp << ";\n";
+                }
+                break;
+            }
+            body << "return ";
+            emit_expr(body, *s.expr, ctx);
             body << ";\n";
             break;
+        }
         case Stmt::Kind::Fail:
-            body << "return (" << map_type(s.type) << "){ .is_ok = false, .data.err = ";
-            emit_expr(body, *s.expr, ctx);
-            body << " };\n";
+            if (ctx.has_drop_vars()) {
+                std::string etmp = "_ys_err" + std::to_string(ctx.tmp_counter++);
+                body << map_type(res_err(s.type)) << " " << etmp << " = ";
+                emit_expr(body, *s.expr, ctx);
+                body << ";\n";
+                emit_drops_from(body, ctx, 0, depth);
+                emit_indent(body, depth);
+                body << "return (" << map_type(s.type) << "){ .is_ok = false, .data.err = " << etmp << " };\n";
+            } else {
+                body << "return (" << map_type(s.type) << "){ .is_ok = false, .data.err = ";
+                emit_expr(body, *s.expr, ctx);
+                body << " };\n";
+            }
             break;
         case Stmt::Kind::Break:
+            if (!ctx.loop_scope_depths.empty()) {
+                emit_drops_from(body, ctx, ctx.loop_scope_depths.back(), depth);
+                emit_indent(body, depth);
+            }
             body << "break;\n";
             break;
         case Stmt::Kind::Continue:
+            if (!ctx.loop_scope_depths.empty()) {
+                emit_drops_from(body, ctx, ctx.loop_scope_depths.back(), depth);
+                emit_indent(body, depth);
+            }
             body << "continue;\n";
             break;
         case Stmt::Kind::Unsafe:
             body << "{\n";
-            for (const auto& child : s.body) emit_stmt(body, *child, depth + 1, ctx);
+            emit_scoped_block(body, s.body, depth + 1, ctx);
             emit_indent(body, depth);
             body << "}\n";
             break;
@@ -1045,14 +1209,19 @@ std::string emit_c17(const Program& prog) {
             EmitCtx ctx;
             ctx.enums = &enum_map;
             ctx.current_ret = m.return_type;
+            ctx.drop_scopes.emplace_back();
             for (const auto& p : m.params) {
                 if (p.mode == PassMode::Mut) ctx.mut_params.insert(p.name);
+                else if (p.mode == PassMode::Take && is_droppable_type(p.type)) {
+                    ctx.drop_scopes.back().push_back({p.name, p.type});
+                }
             }
             emit_fn_sig(out, m);
             out << " {\n";
             for (const auto& stmt : m.body) {
                 emit_stmt(out, *stmt, 1, ctx);
             }
+            if (!block_always_exits(m.body)) emit_drops_from(out, ctx, 0, 1);
             out << "}\n\n";
         }
     }
@@ -1060,14 +1229,19 @@ std::string emit_c17(const Program& prog) {
         EmitCtx ctx;
         ctx.enums = &enum_map;
         ctx.current_ret = fn.return_type;
+        ctx.drop_scopes.emplace_back();
         for (const auto& p : fn.params) {
             if (p.mode == PassMode::Mut) ctx.mut_params.insert(p.name);
+            else if (p.mode == PassMode::Take && is_droppable_type(p.type)) {
+                ctx.drop_scopes.back().push_back({p.name, p.type});
+            }
         }
         emit_fn_sig(out, fn);
         out << " {\n";
         for (const auto& stmt : fn.body) {
             emit_stmt(out, *stmt, 1, ctx);
         }
+        if (!block_always_exits(fn.body)) emit_drops_from(out, ctx, 0, 1);
         out << "}\n\n";
     }
     return out.str();

@@ -1,0 +1,89 @@
+// expect_exit: 42
+List<int> make_pair(int a, int b) {
+    List<int> out = List<int>.new();
+    out.push(a);
+    out.push(b);
+    return out;
+}
+
+int consume_sum(take List<int> xs) {
+    int total = 0;
+    for x in xs {
+        total += x;
+    }
+    return total;
+}
+
+int ! int maybe_fail(bool should_fail) {
+    List<int> tmp = List<int>.new();
+    tmp.push(10);
+    if should_fail {
+        fail 7;
+    }
+    return tmp[0];
+}
+
+int ! int use_try() {
+    List<int> held = List<int>.new();
+    held.push(1);
+    int v = try maybe_fail(true);
+    return held[0] + v;
+}
+
+int main() {
+    // Returned list ownership transferred to caller; auto-freed at end of main.
+    List<int> pair = make_pair(20, 22);
+    int r1 = pair[0] + pair[1];
+    if r1 != 42 {
+        return 1;
+    }
+
+    // Move into another local without double-free.
+    List<int> a = List<int>.new();
+    a.push(5);
+    List<int> b = a;
+    int r2 = consume_sum(take b);
+    if r2 != 5 {
+        return 2;
+    }
+
+    // Arena + arena-backed list freed in reverse declaration order.
+    Arena scratch = Arena.new(256);
+    List<int> near = List<int>.in(mut scratch);
+    near.push(3);
+    near.push(4);
+    if near[0] + near[1] != 7 {
+        return 3;
+    }
+
+    // Loop-local lists with continue and break.
+    int acc = 0;
+    for i in 0..5 {
+        List<int> step = List<int>.new();
+        step.push(i);
+        if i == 1 {
+            continue;
+        }
+        acc += step[0];
+        if i == 3 {
+            break;
+        }
+    }
+    // 0 + 2 + 3 = 5
+    if acc != 5 {
+        return 4;
+    }
+
+    // Fallible early-exit via fail and try cleans up held lists.
+    int r3 = use_try() else |e| e;
+    if r3 != 7 {
+        return 5;
+    }
+
+    // Manual free remains idempotent alongside automatic scope-exit cleanup.
+    List<int> manual = List<int>.new();
+    manual.push(99);
+    manual.free();
+
+    return r1;
+}
