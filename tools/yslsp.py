@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -87,6 +88,47 @@ def check_document(uri: str, text: str) -> list[dict]:
     return diags
 
 
+def word_at(text: str, line_idx: int, col_idx: int) -> str:
+    lines = text.splitlines()
+    if line_idx < 0 or line_idx >= len(lines):
+        return ""
+    line = lines[line_idx]
+    if not line:
+        return ""
+    col = max(0, min(col_idx, len(line) - 1))
+    if not (line[col].isalnum() or line[col] == "_"):
+        if col > 0 and (line[col - 1].isalnum() or line[col - 1] == "_"):
+            col -= 1
+        else:
+            return ""
+    start = col
+    while start > 0 and (line[start - 1].isalnum() or line[start - 1] == "_"):
+        start -= 1
+    end = col + 1
+    while end < len(line) and (line[end].isalnum() or line[end] == "_"):
+        end += 1
+    return line[start:end]
+
+
+DECL_RE = re.compile(
+    r"^\s*(?:pub\s+)?(?:copy\s+)?(?:const\s+)?"
+    r"(?:struct|enum|interface|[\w<>,?!]+(?:\s*!\s*[\w<>,?]+)?)\s+"
+    r"([A-Za-z_]\w*)\b"
+)
+
+
+def index_symbols(text: str) -> dict[str, tuple[int, int, str]]:
+    """Map identifier -> (0-based line, 0-based col, declaration line text)."""
+    syms: dict[str, tuple[int, int, str]] = {}
+    for idx, line in enumerate(text.splitlines()):
+        m = DECL_RE.match(line)
+        if m:
+            name = m.group(1)
+            if name not in syms:
+                syms[name] = (idx, m.start(1), line.strip())
+    return syms
+
+
 def publish_diagnostics(uri: str, text: str) -> None:
     send_message(
         {
@@ -115,8 +157,10 @@ def main() -> int:
                     "result": {
                         "capabilities": {
                             "textDocumentSync": 1,
+                            "hoverProvider": True,
+                            "definitionProvider": True,
                         },
-                        "serverInfo": {"name": "yslsp", "version": "0.1.0"},
+                        "serverInfo": {"name": "yslsp", "version": "0.2.0"},
                     },
                 }
             )
@@ -149,6 +193,46 @@ def main() -> int:
                     "params": {"uri": uri, "diagnostics": []},
                 }
             )
+        elif method == "textDocument/hover":
+            td = params.get("textDocument", {})
+            uri = td.get("uri", "")
+            pos = params.get("position", {})
+            text = buffers.get(uri, "")
+            sym = word_at(text, int(pos.get("line", 0)), int(pos.get("character", 0)))
+            info = index_symbols(text).get(sym)
+            if info:
+                send_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "result": {"contents": {"kind": "markdown", "value": f"```ysharp\n{info[2]}\n```"}},
+                    }
+                )
+            else:
+                send_message({"jsonrpc": "2.0", "id": msg_id, "result": None})
+        elif method == "textDocument/definition":
+            td = params.get("textDocument", {})
+            uri = td.get("uri", "")
+            pos = params.get("position", {})
+            text = buffers.get(uri, "")
+            sym = word_at(text, int(pos.get("line", 0)), int(pos.get("character", 0)))
+            info = index_symbols(text).get(sym)
+            if info:
+                send_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "result": {
+                            "uri": uri,
+                            "range": {
+                                "start": {"line": info[0], "character": info[1]},
+                                "end": {"line": info[0], "character": info[1] + len(sym)},
+                            },
+                        },
+                    }
+                )
+            else:
+                send_message({"jsonrpc": "2.0", "id": msg_id, "result": None})
         elif method == "shutdown":
             send_message({"jsonrpc": "2.0", "id": msg_id, "result": None})
         elif method == "exit":
