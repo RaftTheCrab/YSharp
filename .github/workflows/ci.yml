@@ -37,8 +37,18 @@ jobs:
       - name: Verify error catalog matches emitted codes
         run: python tools/ysharp.py catalog-check
 
-      - name: Verify formatting across tests/
-        run: python tools/ysharp.py format --check tests
+      - name: Verify formatting across tests/ and examples/
+        run: python tools/ysharp.py format --check tests examples
+
+      - name: Build and run examples under /std:c17 /W4 /WX
+        shell: cmd
+        run: |
+          build\ysc.exe examples\bench_app\main.ys -o build\bench_app.c || exit /b 1
+          cl /nologo /std:c17 /W4 /WX /I runtime\include /I examples\bench_app build\bench_app.c /Fo:build\bench_app.obj /Fe:build\bench_app.exe || exit /b 1
+          build\bench_app.exe || exit /b 1
+          build\ysc.exe examples\ecs_demo\main.ys -o build\ecs_demo.c || exit /b 1
+          cl /nologo /std:c17 /W4 /WX /I runtime\include build\ecs_demo.c /Fo:build\ecs_demo.obj /Fe:build\ecs_demo.exe || exit /b 1
+          build\ecs_demo.exe || exit /b 1
 
       - name: Run pass/fail test suite
         run: |
