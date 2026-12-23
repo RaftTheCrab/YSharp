@@ -27,11 +27,23 @@ struct FieldInit {
 };
 
 struct Expr {
-    enum class Kind { IntLit, BoolLit, Var, Unary, Binary, Call, FieldAccess, StructLit, EnumInit };
+    enum class Kind {
+        IntLit,
+        BoolLit,
+        Var,
+        Unary,
+        Binary,
+        Call,
+        FieldAccess,
+        StructLit,
+        EnumInit,
+        ArrayLit,
+        Index,
+    };
 
     Kind kind;
     SourceSpan span;
-    int64_t int_val = 0;
+    int64_t int_val = 0;        // IntLit value, or array length populated by sema for Index
     bool bool_val = false;
     std::string name;           // var/callee/field name, resolved struct type, or enum name
     std::string variant;        // variant name for EnumInit
@@ -40,6 +52,7 @@ struct Expr {
     std::unique_ptr<Expr> rhs;
     std::vector<CallArg> args;
     std::vector<FieldInit> fields;
+    std::vector<std::unique_ptr<Expr>> elems;
 };
 
 struct MatchArm {
@@ -57,10 +70,12 @@ struct Stmt {
     SourceSpan span;
     bool is_const = false;
     std::string type;
+    int64_t array_len = -1;     // >= 0 for fixed array T[N] decl or index assign
     std::string name;           // var name, or resolved enum type for Match
     std::string field;          // non-empty for field assignment (p.x = ...)
     std::string op;
     std::unique_ptr<Expr> expr;
+    std::unique_ptr<Expr> index_expr;
     std::unique_ptr<Expr> end_expr;
     std::vector<std::unique_ptr<Stmt>> body;
     std::vector<std::unique_ptr<Stmt>> else_body;

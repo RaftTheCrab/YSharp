@@ -145,6 +145,8 @@ std::vector<Token> Lexer::tokenize() {
             case ')': tokens.push_back({TokenKind::RParen, ch, span}); break;
             case '{': tokens.push_back({TokenKind::LBrace, ch, span}); break;
             case '}': tokens.push_back({TokenKind::RBrace, ch, span}); break;
+            case '[': tokens.push_back({TokenKind::LBracket, ch, span}); break;
+            case ']': tokens.push_back({TokenKind::RBracket, ch, span}); break;
             case ',': tokens.push_back({TokenKind::Comma, ch, span}); break;
             case ':': tokens.push_back({TokenKind::Colon, ch, span}); break;
             case ';': tokens.push_back({TokenKind::Semicolon, ch, span}); break;

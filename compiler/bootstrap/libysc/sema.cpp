@@ -15,6 +15,7 @@ struct VarInfo {
     std::string type;
     bool is_const = false;
     InitState state = InitState::Uninit;
+    int64_t array_len = -1;
 };
 
 struct FnSig {
@@ -167,6 +168,20 @@ private:
         }
     }
 
+    void check_static_bounds(const Expr& idx, int64_t len) {
+        if (idx.kind == Expr::Kind::IntLit) {
+            if (idx.int_val < 0 || idx.int_val >= len) {
+                diags_.error("E0402", idx.span,
+                             "array index " + std::to_string(idx.int_val) +
+                             " out of bounds for length " + std::to_string(len));
+            }
+        } else if (idx.kind == Expr::Kind::Unary && idx.op == "-" &&
+                   idx.rhs && idx.rhs->kind == Expr::Kind::IntLit) {
+            diags_.error("E0402", idx.span,
+                         "negative array index out of bounds for length " + std::to_string(len));
+        }
+    }
+
     void check_readable(const VarInfo& v, const std::string& name, const SourceSpan& span) {
         if (v.state == InitState::Moved) {
             diags_.error("E0301", span, "use of moved value '" + name + "'");
@@ -211,6 +226,29 @@ private:
                 if (!is_known_type(s.type)) {
                     diags_.error("E0203", s.span, "unknown type '" + s.type + "'");
                 }
+                if (s.array_len >= 0) {
+                    if (s.expr) {
+                        if (s.expr->kind != Expr::Kind::ArrayLit) {
+                            diags_.error("E0201", s.span, "fixed array initializer must be an array literal");
+                        } else {
+                            if (static_cast<int64_t>(s.expr->elems.size()) != s.array_len) {
+                                diags_.error("E0201", s.span,
+                                             "expected " + std::to_string(s.array_len) +
+                                             " array elements, got " +
+                                             std::to_string(s.expr->elems.size()));
+                            }
+                            for (auto& el : s.expr->elems) {
+                                std::string et = check_expr(*el, s.type);
+                                if (!et.empty() && et != s.type) {
+                                    diags_.error("E0201", el->span,
+                                                 "array element expects '" + s.type + "', got '" + et + "'");
+                                }
+                            }
+                        }
+                    }
+                    declare(s.name, {s.type, s.is_const, init, s.array_len});
+                    break;
+                }
                 if (s.expr) {
                     std::string et = check_expr(*s.expr, s.type);
                     if (!et.empty() && et != s.type) {
@@ -219,7 +257,7 @@ private:
                     }
                     maybe_move_from_expr(*s.expr, s.type);
                 }
-                declare(s.name, {s.type, s.is_const, init});
+                declare(s.name, {s.type, s.is_const, init, -1});
                 break;
             }
             case Stmt::Kind::Assign: {
@@ -230,6 +268,25 @@ private:
                 }
                 if (v->is_const) {
                     diags_.error("E0308", s.span, "cannot assign to const variable '" + s.name + "'");
+                }
+                if (s.index_expr) {
+                    check_readable(*v, s.name, s.span);
+                    if (v->array_len < 0) {
+                        diags_.error("E0201", s.span, "cannot index non-array variable '" + s.name + "'");
+                        return;
+                    }
+                    s.array_len = v->array_len;
+                    std::string it = check_expr(*s.index_expr, "int");
+                    if (!it.empty() && it != "int") {
+                        diags_.error("E0201", s.index_expr->span, "array index must be 'int'");
+                    }
+                    check_static_bounds(*s.index_expr, v->array_len);
+                    std::string et = check_expr(*s.expr, v->type);
+                    if (!et.empty() && et != v->type) {
+                        diags_.error("E0201", s.span,
+                                     "type mismatch: expected '" + v->type + "', got '" + et + "'");
+                    }
+                    return;
                 }
                 if (!s.field.empty()) {
                     check_readable(*v, s.name, s.span);
@@ -405,6 +462,32 @@ private:
                     return "";
                 }
                 check_readable(*v, e.name, e.span);
+                return v->type;
+            }
+            case Expr::Kind::ArrayLit:
+                diags_.error("E0201", e.span, "cannot infer type for array literal");
+                return "";
+            case Expr::Kind::Index: {
+                if (e.lhs->kind != Expr::Kind::Var) {
+                    diags_.error("E0201", e.span, "indexing requires an array variable");
+                    return "";
+                }
+                VarInfo* v = lookup(e.lhs->name);
+                if (!v) {
+                    diags_.error("E0203", e.lhs->span, "undefined variable '" + e.lhs->name + "'");
+                    return "";
+                }
+                check_readable(*v, e.lhs->name, e.lhs->span);
+                if (v->array_len < 0) {
+                    diags_.error("E0201", e.span, "cannot index non-array variable '" + e.lhs->name + "'");
+                    return "";
+                }
+                e.int_val = v->array_len;
+                std::string it = check_expr(*e.rhs, "int");
+                if (!it.empty() && it != "int") {
+                    diags_.error("E0201", e.rhs->span, "array index must be 'int'");
+                }
+                check_static_bounds(*e.rhs, v->array_len);
                 return v->type;
             }
             case Expr::Kind::FieldAccess: {

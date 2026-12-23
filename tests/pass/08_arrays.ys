@@ -1,0 +1,10 @@
+// expect_exit: 65
+int main() {
+    int[3] scores = [10, 20, 30];
+    scores[1] += 5;
+    int sum = 0;
+    for i in 0..3 {
+        sum += scores[i];
+    }
+    return sum;
+}

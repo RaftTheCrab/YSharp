@@ -60,6 +60,21 @@ static void emit_expr(std::ostringstream& out, const Expr& e, const EmitCtx& ctx
             if (ctx.mut_params.count(e.name)) out << "(*" << e.name << ")";
             else out << e.name;
             break;
+        case Expr::Kind::ArrayLit:
+            out << "{ ";
+            for (size_t i = 0; i < e.elems.size(); ++i) {
+                if (i > 0) out << ", ";
+                emit_expr(out, *e.elems[i], ctx);
+            }
+            out << " }";
+            break;
+        case Expr::Kind::Index:
+            emit_expr(out, *e.lhs, ctx);
+            out << "[ys_bounds_check((size_t)(";
+            emit_expr(out, *e.rhs, ctx);
+            out << "), " << e.int_val << ", \""
+                << escape_line_path(e.span.file) << "\", " << e.span.line << ")]";
+            break;
         case Expr::Kind::FieldAccess:
             if (e.lhs->kind == Expr::Kind::Var && ctx.mut_params.count(e.lhs->name)) {
                 out << e.lhs->name << "->" << e.name;
@@ -144,6 +159,7 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
         case Stmt::Kind::VarDecl:
             if (s.is_const) out << "const ";
             out << map_type(s.type) << " " << s.name;
+            if (s.array_len >= 0) out << "[" << s.array_len << "]";
             if (s.expr) {
                 out << " = ";
                 emit_expr(out, *s.expr, ctx);
@@ -153,7 +169,14 @@ static void emit_stmt(std::ostringstream& out, const Stmt& s, int depth, EmitCtx
         case Stmt::Kind::Assign: {
             bool is_mut_param = ctx.mut_params.count(s.name) > 0;
             std::string lhs;
-            if (!s.field.empty()) {
+            if (s.index_expr) {
+                std::ostringstream idx_ss;
+                idx_ss << s.name << "[ys_bounds_check((size_t)(";
+                emit_expr(idx_ss, *s.index_expr, ctx);
+                idx_ss << "), " << s.array_len << ", \""
+                       << escape_line_path(s.span.file) << "\", " << s.span.line << ")]";
+                lhs = idx_ss.str();
+            } else if (!s.field.empty()) {
                 lhs = s.name + (is_mut_param ? "->" : ".") + s.field;
             } else {
                 lhs = is_mut_param ? ("(*" + s.name + ")") : s.name;
