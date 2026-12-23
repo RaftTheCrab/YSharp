@@ -40,6 +40,9 @@ jobs:
       - name: Verify formatting across tests/ and examples/
         run: python tools/ysharp.py format --check tests examples
 
+      - name: Run tooling regression checks
+        run: python tools/test_tools.py
+
       - name: Build and run examples under /std:c17 /W4 /WX
         shell: cmd
         run: |
