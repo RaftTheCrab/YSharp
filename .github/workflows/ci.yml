@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Build ysc.exe (/std:c++20 /W4)
+        shell: cmd
+        run: |
+          if not exist build mkdir build
+          cl /nologo /std:c++20 /EHsc /W4 /I compiler\bootstrap\libysc ^
+            compiler\bootstrap\cli\main.cpp ^
+            compiler\bootstrap\libysc\diag.cpp ^
+            compiler\bootstrap\libysc\lexer.cpp ^
+            compiler\bootstrap\libysc\parser.cpp ^
+            compiler\bootstrap\libysc\sema.cpp ^
+            compiler\bootstrap\libysc\codegen_c.cpp ^
+            /Fo:build\ /Fe:build\ysc.exe
+
+      - name: Verify error catalog matches emitted codes
+        run: python tools/ysharp.py catalog-check
+
+      - name: Verify formatting across tests/
+        run: python tools/ysharp.py format --check tests
+
+      - name: Run pass/fail test suite
+        run: |
+          python -c "
+          from pathlib import Path
+          import json, re, subprocess, sys
+          root = Path('.')
+          ysc = root / 'build' / 'ysc.exe'
+          rt = root / 'runtime' / 'include'
+          passed = failed = 0
+          for ys in sorted((root / 'tests' / 'pass').glob('*.ys')):
+              m = re.search(r'^//\s*expect_exit:\s*(\d+)', ys.read_text(encoding='utf-8'), re.M)
+              if not m: continue
+              want = int(m.group(1))
+              out_c = root / 'build' / f'{ys.stem}.c'
+              out_obj = root / 'build' / f'{ys.stem}.obj'
+              out_exe = root / 'build' / f'{ys.stem}.exe'
+              if subprocess.run([str(ysc), str(ys), '-o', str(out_c)]).returncode != 0:
+                  print(f'[FAIL] {ys}: ysc failed'); failed += 1; continue
+              if subprocess.run(['cl', '/nologo', '/std:c17', '/W4', f'/I{rt}', f'/I{ys.parent}', str(out_c), f'/Fo:{out_obj}', f'/Fe:{out_exe}']).returncode != 0:
+                  print(f'[FAIL] {ys}: cl failed'); failed += 1; continue
+              got = subprocess.run([str(out_exe)]).returncode
+              if got == want:
+                  print(f'[PASS] {ys} (exit {got})'); passed += 1
+              else:
+                  print(f'[FAIL] {ys}: expected {want}, got {got}'); failed += 1
+          for ys in sorted((root / 'tests' / 'fail').glob('*.ys')):
+              m = re.search(r'^//\s*expect_error:\s*(E\d+)', ys.read_text(encoding='utf-8'), re.M)
+              if not m: continue
+              want = m.group(1)
+              out_c = root / 'build' / f'{ys.stem}.fail.c'
+              r = subprocess.run([str(ysc), str(ys), '-o', str(out_c), '--json'], capture_output=True, text=True)
+              codes = [d.get('code') for d in json.loads(r.stdout).get('diagnostics', [])] if r.stdout.strip() else []
+              if r.returncode != 0 and want in codes:
+                  print(f'[PASS] {ys} (error {want})'); passed += 1
+              else:
+                  print(f'[FAIL] {ys}: expected {want}, got {codes}'); failed += 1
+          print(f'\n{passed} passed, {failed} failed')
+          sys.exit(0 if failed == 0 else 1)
+          "
