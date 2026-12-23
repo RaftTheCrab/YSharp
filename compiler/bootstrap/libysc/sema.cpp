@@ -237,7 +237,7 @@ public:
         }
         for (const auto& imp : prog.impls) {
             if (!imp.interface_name.empty()) {
-                impl_ifaces_[canon_type(imp.target_type)].insert(imp.interface_name);
+                impl_ifaces_[canon_type(imp.target_type)].insert(iface_key(imp.interface_name));
             }
             for (const auto& m : imp.methods) {
                 std::vector<PassMode> pmodes;
@@ -264,6 +264,41 @@ public:
         }
     }
 
+    std::string iface_key(const std::string& name) const {
+        size_t dot = name.find('.');
+        if (dot == std::string::npos) return name;
+        std::string alias = name.substr(0, dot);
+        if (!mod_aliases_.count(alias)) return name;
+        auto mit = mod_exports_.find(alias + "::" + name.substr(dot + 1));
+        if (mit == mod_exports_.end()) return name;
+        return mit->second.prefixed_name;
+    }
+
+    std::string expand_inst(const std::string& t) const {
+        if (is_result(t)) return expand_inst(result_ok(t)) + "!" + expand_inst(result_err(t));
+        if (is_opt(t)) return expand_inst(opt_inner(t)) + "?";
+        auto it = generic_inst_.find(t);
+        if (it != generic_inst_.end()) {
+            std::string out = it->second.first + "<";
+            for (size_t i = 0; i < it->second.second.size(); ++i) {
+                if (i > 0) out += ",";
+                out += expand_inst(it->second.second[i]);
+            }
+            return out + ">";
+        }
+        std::string base;
+        std::vector<std::string> args;
+        if (split_generic(t, base, args)) {
+            std::string out = expand_inst(base) + "<";
+            for (size_t i = 0; i < args.size(); ++i) {
+                if (i > 0) out += ",";
+                out += expand_inst(args[i]);
+            }
+            return out + ">";
+        }
+        return t;
+    }
+
     void check(Program& prog) {
         for (const auto& sd : prog.structs) {
             if (!sd.type_params.empty()) continue;
@@ -281,7 +316,7 @@ public:
                 diags_.error("E0203", imp.span, "unknown impl target type '" + imp.target_type + "'");
             }
             if (!imp.interface_name.empty()) {
-                auto iit = interfaces_.find(imp.interface_name);
+                auto iit = interfaces_.find(iface_key(imp.interface_name));
                 if (iit == interfaces_.end()) {
                     diags_.error("E0203", imp.span,
                                  "unknown interface '" + imp.interface_name + "'");
@@ -400,18 +435,28 @@ private:
         }
         std::string base;
         std::vector<std::string> args;
-        if (split_generic(type, base, args) && generic_structs_.count(base)) {
-            for (const auto& a : args) {
-                if (!is_known_type(a)) return false;
+        if (split_generic(type, base, args)) {
+            std::string gbase = base;
+            size_t dot = base.find('.');
+            if (dot != std::string::npos && mod_aliases_.count(base.substr(0, dot))) {
+                auto mit = mod_exports_.find(base.substr(0, dot) + "::" + base.substr(dot + 1));
+                if (mit == mod_exports_.end()) return false;
+                gbase = mit->second.prefixed_name;
             }
-            return true;
+            if (generic_structs_.count(gbase)) {
+                for (const auto& a : args) {
+                    if (!is_known_type(a)) return false;
+                }
+                return true;
+            }
         }
         if (size_t dot = type.find('.'); dot != std::string::npos) {
             std::string key = type.substr(0, dot) + "::" + type.substr(dot + 1);
             auto mit = mod_exports_.find(key);
             return mit != mod_exports_.end() &&
                    (structs_.count(mit->second.prefixed_name) > 0 ||
-                    enums_.count(mit->second.prefixed_name) > 0);
+                    enums_.count(mit->second.prefixed_name) > 0 ||
+                    interfaces_.count(mit->second.prefixed_name) > 0);
         }
         return is_numeric_type(type) || type == "bool" || type == "void" ||
                type == "string" || type == "str" || type == "Arena" ||
@@ -433,6 +478,34 @@ private:
             std::string k, v;
             if (map_kv(type, k, v)) {
                 return "Map<" + resolve_type(k, span) + "," + resolve_type(v, span) + ">";
+            }
+        }
+        {
+            std::string qbase;
+            std::vector<std::string> qargs;
+            if (split_generic(type, qbase, qargs)) {
+                size_t qdot = qbase.find('.');
+                if (qdot != std::string::npos && mod_aliases_.count(qbase.substr(0, qdot))) {
+                    std::string alias = qbase.substr(0, qdot);
+                    std::string tname = qbase.substr(qdot + 1);
+                    auto mit = mod_exports_.find(alias + "::" + tname);
+                    if (mit == mod_exports_.end()) {
+                        diags_.error("E0203", span,
+                                     "module '" + alias + "' has no type '" + tname + "'");
+                        return type;
+                    }
+                    if (!mit->second.is_pub) {
+                        diags_.error("E0602", span,
+                                     "'" + tname + "' is private in module '" +
+                                     mit->second.module_path + "' (add 'pub' to export)");
+                    }
+                    const std::string& pref = mit->second.prefixed_name;
+                    if (generic_structs_.count(pref)) {
+                        for (auto& a : qargs) a = resolve_type(a, span);
+                        return instantiate_struct(pref, qargs, span);
+                    }
+                    return pref;
+                }
             }
         }
         if (size_t dot = type.find('.'); dot != std::string::npos) {
@@ -474,6 +547,7 @@ private:
             return "";
         }
         std::string mangled = mangle_generic(base, args);
+        generic_inst_[mangled] = {base, args};
         if (structs_.count(mangled)) return mangled;
 
         std::unordered_map<std::string, std::string> tmap;
@@ -519,7 +593,7 @@ private:
 
         for (size_t i = 0; i < tmpl.type_params.size(); ++i) {
             if (i < tmpl.type_param_bounds.size() && !tmpl.type_param_bounds[i].empty()) {
-                const std::string& bound = tmpl.type_param_bounds[i];
+                const std::string bound = iface_key(tmpl.type_param_bounds[i]);
                 std::string ct = canon_type(args[i]);
                 auto sit = impl_ifaces_.find(ct);
                 if (sit == impl_ifaces_.end() || !sit->second.count(bound)) {
@@ -1658,7 +1732,8 @@ private:
                     std::unordered_map<std::string, std::string> inferred;
                     for (size_t i = 0; i < e.args.size(); ++i) {
                         std::string at = check_expr(*e.args[i].value, "");
-                        if (!at.empty() && !unify_type(tmpl.params[i].type, at, tparams, inferred)) {
+                        if (!at.empty() && !unify_type(expand_inst(tmpl.params[i].type),
+                                                       expand_inst(at), tparams, inferred)) {
                             diags_.error("E0201", e.args[i].value->span,
                                          "cannot infer consistent type arguments for '" + e.name + "'");
                             return "";
@@ -2487,6 +2562,7 @@ private:
     std::unordered_map<std::string, FnSig> methods_;
     std::deque<StructDecl> mono_structs_;
     std::deque<FnDecl> mono_fns_;
+    std::unordered_map<std::string, std::pair<std::string, std::vector<std::string>>> generic_inst_;
     std::unordered_set<std::string> c_aliases_;
     std::unordered_map<std::string, FnSig> c_fns_;
     std::unordered_map<std::string, std::string> c_consts_;

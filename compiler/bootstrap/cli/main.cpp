@@ -60,7 +60,7 @@ static std::string rewrite_type_name(const std::string& t,
         std::string head = t.substr(0, lt);
         std::string inner = t.substr(lt + 1, t.size() - lt - 2);
         // Split top-level commas inside <...>
-        std::string out = head + "<";
+        std::string out = rewrite_type_name(head, type_map) + "<";
         int depth = 0;
         size_t start = 0;
         for (size_t i = 0; i <= inner.size(); ++i) {
@@ -189,6 +189,8 @@ struct ModuleLoader {
                 size_t orig_structs = mprog.structs.size();
                 size_t orig_enums = mprog.enums.size();
                 size_t orig_fns = mprog.functions.size();
+                size_t orig_interfaces = mprog.interfaces.size();
+                size_t orig_impls = mprog.impls.size();
 
                 std::vector<ysc::ModuleExport> child_exports;
                 if (!load_imports(target.string(), mprog, child_exports)) {
@@ -213,6 +215,9 @@ struct ModuleLoader {
                 }
                 for (size_t i = 0; i < orig_enums; ++i) {
                     type_map[mprog.enums[i].name] = prefix + mprog.enums[i].name;
+                }
+                for (size_t i = 0; i < orig_interfaces; ++i) {
+                    type_map[mprog.interfaces[i].name] = prefix + mprog.interfaces[i].name;
                 }
 
                 for (size_t i = 0; i < mprog.globals.size(); ++i) {
@@ -247,6 +252,17 @@ struct ModuleLoader {
                     }
                     root.enums.push_back(std::move(ed));
                 }
+                for (size_t i = 0; i < orig_interfaces; ++i) {
+                    auto& id = mprog.interfaces[i];
+                    std::string orig = id.name;
+                    id.name = prefix + orig;
+                    for (auto& m : id.methods) {
+                        m.return_type = rewrite_type_name(m.return_type, type_map);
+                        for (auto& p : m.params) p.type = rewrite_type_name(p.type, type_map);
+                    }
+                    exports.push_back({"", imp.module_path, orig, id.name, id.is_pub});
+                    root.interfaces.push_back(std::move(id));
+                }
                 std::unordered_map<std::string, std::string> fn_map;
                 for (size_t i = 0; i < orig_fns; ++i) {
                     auto& fn = mprog.functions[i];
@@ -254,6 +270,7 @@ struct ModuleLoader {
                     fn.name = prefix + orig;
                     fn.return_type = rewrite_type_name(fn.return_type, type_map);
                     for (auto& p : fn.params) p.type = rewrite_type_name(p.type, type_map);
+                    for (auto& b : fn.type_param_bounds) b = rewrite_type_name(b, type_map);
                     fn_map[orig] = fn.name;
                     exports.push_back({"", imp.module_path, orig, fn.name, fn.is_pub});
                 }
@@ -263,6 +280,21 @@ struct ModuleLoader {
                         for (auto& st : fn.body) rewrite_mod_stmt(*st, fn_map, type_map, child_map);
                     }
                     root.functions.push_back(std::move(fn));
+                }
+                for (size_t i = 0; i < orig_impls; ++i) {
+                    auto& impl = mprog.impls[i];
+                    impl.target_type = rewrite_type_name(impl.target_type, type_map);
+                    if (!impl.interface_name.empty()) {
+                        impl.interface_name = rewrite_type_name(impl.interface_name, type_map);
+                    }
+                    for (auto& m : impl.methods) {
+                        m.owner_type = impl.target_type;
+                        m.return_type = rewrite_type_name(m.return_type, type_map);
+                        for (auto& p : m.params) p.type = rewrite_type_name(p.type, type_map);
+                        for (auto& b : m.type_param_bounds) b = rewrite_type_name(b, type_map);
+                        for (auto& st : m.body) rewrite_mod_stmt(*st, fn_map, type_map, child_map);
+                    }
+                    root.impls.push_back(std::move(impl));
                 }
                 for (auto& ci : mprog.c_imports) {
                     root.c_imports.push_back(std::move(ci));

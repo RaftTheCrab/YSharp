@@ -1,0 +1,21 @@
+pub interface Score {
+    int points(Self other);
+}
+
+pub copy struct Point {
+    int x;
+    int y;
+}
+
+impl Score for Point {
+    int points(Point other) {
+        return self.x * 10 + other.x;
+    }
+}
+
+pub int best_points<T: Score>(T a, T b) {
+    if a.points(b) >= b.points(a) {
+        return a.points(b);
+    }
+    return b.points(a);
+}

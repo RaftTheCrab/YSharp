@@ -1,0 +1,19 @@
+// expect_exit: 42
+import mod_generics as g;
+
+int sum_with(g.Pair<int> p, int extra) {
+    return g.first_of(p) + extra;
+}
+
+int main() {
+    g.Pair<int> p = g.make_pair(20, 22);
+    g.Pair<int> q = { first: 1, second: 22 };
+    if g.first_of(p) != 20 {
+        return 1;
+    }
+    g.Pair<float> f = g.make_pair(1.5, 2.5);
+    if g.first_of(f) != 1.5 {
+        return 2;
+    }
+    return sum_with(p, q.second);
+}

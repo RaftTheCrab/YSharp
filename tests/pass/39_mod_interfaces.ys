@@ -1,0 +1,27 @@
+// expect_exit: 42
+import mod_interfaces as sc;
+
+impl sc.Score for int {
+    int points(int other) {
+        return self * other;
+    }
+}
+
+int best_of<T: sc.Score>(T a, T b) {
+    return sc.best_points(a, b);
+}
+
+int main() {
+    sc.Point a = { x: 4, y: 1 };
+    sc.Point b = { x: 2, y: 0 };
+    if a.points(b) != 42 {
+        return 1;
+    }
+    if sc.best_points(a, b) != 42 {
+        return 2;
+    }
+    if sc.best_points(6, 7) != 42 {
+        return 3;
+    }
+    return best_of(a, b);
+}

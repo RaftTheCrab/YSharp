@@ -1,0 +1,7 @@
+pub interface Show {
+    int show();
+}
+
+pub int render<T: Show>(T x) {
+    return x.show();
+}

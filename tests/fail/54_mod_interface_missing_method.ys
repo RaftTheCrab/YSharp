@@ -1,0 +1,9 @@
+// expect_error: E0203
+import mod_show as ms;
+
+impl ms.Show for int {
+}
+
+int main() {
+    return ms.render(1);
+}

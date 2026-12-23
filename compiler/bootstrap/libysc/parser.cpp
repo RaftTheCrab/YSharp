@@ -352,8 +352,12 @@ ImplDecl Parser::parse_impl() {
     ImplDecl imp;
     expect(TokenKind::KwImpl, "'impl'");
     const Token& first = expect(TokenKind::Ident, "type or interface name");
+    std::string first_name = std::string(first.text);
+    while (match(TokenKind::Dot)) {
+        first_name += "." + std::string(expect(TokenKind::Ident, "interface name").text);
+    }
     if (match(TokenKind::KwFor)) {
-        imp.interface_name = std::string(first.text);
+        imp.interface_name = std::move(first_name);
         const Token& target = expect(TokenKind::Ident, "type name");
         imp.target_type = std::string(target.text);
         imp.span = target.span;
@@ -387,6 +391,9 @@ FnDecl Parser::parse_fn(const std::string& owner_type) {
             std::string bound;
             if (match(TokenKind::Colon)) {
                 bound = std::string(expect(TokenKind::Ident, "interface constraint").text);
+                while (match(TokenKind::Dot)) {
+                    bound += "." + std::string(expect(TokenKind::Ident, "interface constraint").text);
+                }
             }
             fn.type_param_bounds.push_back(std::move(bound));
             if (!match(TokenKind::Comma)) break;
