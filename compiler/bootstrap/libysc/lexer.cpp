@@ -10,6 +10,7 @@ static TokenKind lookup_keyword(std::string_view text) {
     if (text == "struct")   return TokenKind::KwStruct;
     if (text == "enum")     return TokenKind::KwEnum;
     if (text == "impl")     return TokenKind::KwImpl;
+    if (text == "import")   return TokenKind::KwImport;
     if (text == "match")    return TokenKind::KwMatch;
     if (text == "mut")      return TokenKind::KwMut;
     if (text == "take")     return TokenKind::KwTake;

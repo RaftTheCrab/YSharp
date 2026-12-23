@@ -32,7 +32,14 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
-        if (arg == "--json") {
+        if (arg == "-h" || arg == "--help") {
+            std::cout << "usage: ysc <input.ys> [-o <out.c>] [--json]\n"
+                      << "options:\n"
+                      << "  -o <out.c>   Write generated C17 output to <out.c> (default: out.c)\n"
+                      << "  --json       Emit diagnostics as JSON\n"
+                      << "  -h, --help   Show this help message\n";
+            return 0;
+        } else if (arg == "--json") {
             json = true;
         } else if (arg == "-o" && i + 1 < argc) {
             output = argv[++i];

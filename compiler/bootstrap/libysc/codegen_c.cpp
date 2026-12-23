@@ -431,6 +431,13 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
                 emit_expr(out, *e.rhs, ctx);
                 out << ")";
                 if (e.op == "!=") out << ")";
+            } else if (e.op == "%" && (e.resolved_type == "float" || e.resolved_type == "float32" ||
+                                       e.resolved_type == "float64")) {
+                out << ((e.resolved_type == "float64") ? "fmod(" : "fmodf(");
+                emit_expr(out, *e.lhs, ctx);
+                out << ", ";
+                emit_expr(out, *e.rhs, ctx);
+                out << ")";
             } else if (const char* helper = checked_bin_helper(e.op, e.resolved_type)) {
                 out << helper << "(";
                 emit_expr(out, *e.lhs, ctx);
@@ -517,6 +524,14 @@ static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx) 
             out << ")";
             break;
         }
+        case Expr::Kind::CCall:
+            out << e.variant << "(";
+            for (size_t i = 0; i < e.args.size(); ++i) {
+                if (i > 0) out << ", ";
+                emit_expr(out, *e.args[i].value, ctx);
+            }
+            out << ")";
+            break;
         case Expr::Kind::Call:
             if (e.name == "print" || e.name == "println" || e.name == "eprint") {
                 const std::string& at = e.resolved_type;
@@ -1045,7 +1060,12 @@ static void emit_list_wrappers(std::ostringstream& out, const std::string& elem)
 
 std::string emit_c17(const Program& prog) {
     std::ostringstream out;
-    out << "#include \"ys_runtime.h\"\n\n";
+    out << "#include \"ys_runtime.h\"\n";
+    for (const auto& imp : prog.c_imports) {
+        if (imp.is_system) out << "#include <" << imp.header << ">\n";
+        else out << "#include \"" << imp.header << "\"\n";
+    }
+    out << "\n";
 
     std::unordered_set<std::string> opt_types;
     std::unordered_set<std::string> res_types;

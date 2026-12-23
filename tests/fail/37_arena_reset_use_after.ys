@@ -1,0 +1,8 @@
+// expect_error: E0303
+int main() {
+    Arena scratch = Arena.new(256);
+    List<int> nums = List<int>.in(mut scratch);
+    nums.push(42);
+    scratch.reset();
+    return nums[0];
+}

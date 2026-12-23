@@ -41,7 +41,7 @@ def run_pass_tests():
             failed += 1
             continue
 
-        cmd = f'call "{VCVARS}" >nul && cl /nologo /std:c17 /W4 /I "{ROOT / "runtime" / "include"}" "{out_c}" /Fo:"{out_obj}" /Fe:"{out_exe}"'
+        cmd = f'call "{VCVARS}" >nul && cl /nologo /std:c17 /W4 /I "{ROOT / "runtime" / "include"}" /I "{pass_dir}" "{out_c}" /Fo:"{out_obj}" /Fe:"{out_exe}"'
         r = subprocess.run(cmd, shell=True, cwd=ROOT, capture_output=True, text=True)
         if r.returncode != 0:
             print(f"[FAIL] {rel}: cl failed\n{r.stdout}{r.stderr}")

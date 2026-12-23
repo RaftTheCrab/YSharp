@@ -1,0 +1,6 @@
+// expect_error: E0502
+import c "test_c_helper.h" as h;
+
+int main() {
+    return h.ys_test_c_add(20, 22);
+}

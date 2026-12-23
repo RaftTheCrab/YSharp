@@ -130,6 +130,46 @@ Program Parser::parse_program() {
             prog.structs.push_back(parse_struct(false));
         } else if (peek().kind == TokenKind::KwEnum) {
             prog.enums.push_back(parse_enum(false));
+        } else if (peek().kind == TokenKind::KwImport) {
+            CImport imp;
+            imp.span = advance().span;
+            if (peek().kind != TokenKind::Ident || peek().text != "c") {
+                diags_.error("E0104", peek().span, "expected 'c' after 'import'");
+                sync_stmt();
+                continue;
+            }
+            advance(); // 'c'
+            if (peek().kind == TokenKind::StringLit) {
+                std::string_view sv = advance().text;
+                if (sv.size() >= 2 && sv.front() == '"' && sv.back() == '"') {
+                    sv = sv.substr(1, sv.size() - 2);
+                }
+                imp.header = std::string(sv);
+                imp.is_system = false;
+            } else if (match(TokenKind::Lt)) {
+                std::string hdr;
+                while (peek().kind != TokenKind::Gt && peek().kind != TokenKind::Eof) {
+                    hdr += std::string(advance().text);
+                }
+                expect(TokenKind::Gt, "'>'");
+                imp.header = std::move(hdr);
+                imp.is_system = true;
+            } else {
+                diags_.error("E0104", peek().span, "expected header path string or <header.h>");
+                sync_stmt();
+                continue;
+            }
+            if (peek().kind == TokenKind::Ident && peek().text == "as") {
+                advance();
+                imp.alias = std::string(expect(TokenKind::Ident, "import alias").text);
+            } else {
+                size_t slash = imp.header.find_last_of("/\\");
+                std::string base = (slash == std::string::npos) ? imp.header : imp.header.substr(slash + 1);
+                size_t dot = base.find('.');
+                imp.alias = (dot == std::string::npos) ? base : base.substr(0, dot);
+            }
+            expect(TokenKind::Semicolon, "';'");
+            prog.c_imports.push_back(std::move(imp));
         } else if (peek().kind == TokenKind::KwImpl) {
             prog.impls.push_back(parse_impl());
         } else if (peek().kind == TokenKind::KwConst) {

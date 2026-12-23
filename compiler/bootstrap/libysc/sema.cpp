@@ -1,5 +1,8 @@
 #include "sema.hpp"
 
+#include <cctype>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -16,6 +19,9 @@ struct VarInfo {
     bool is_const = false;
     InitState state = InitState::Uninit;
     int64_t array_len = -1;
+    int arena_gen = 0;
+    std::string backing_arena;
+    int backing_arena_gen = -1;
 };
 
 struct FnSig {
@@ -116,9 +122,150 @@ static const char* mode_name(PassMode m) {
     return "borrow";
 }
 
+static std::string map_c_type(const std::string& raw) {
+    std::string s;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (std::isspace(static_cast<unsigned char>(raw[i]))) {
+            if (!s.empty() && s.back() != ' ') s += ' ';
+        } else {
+            s += raw[i];
+        }
+    }
+    while (!s.empty() && s.back() == ' ') s.pop_back();
+    if (s.compare(0, 6, "const ") == 0) s = s.substr(6);
+    if (s.compare(0, 7, "static ") == 0) s = s.substr(7);
+    if (s.compare(0, 7, "inline ") == 0) s = s.substr(7);
+    while (!s.empty() && s.front() == ' ') s.erase(s.begin());
+    if (!s.empty() && s.back() == '*') {
+        std::string inner = s.substr(0, s.size() - 1);
+        while (!inner.empty() && inner.back() == ' ') inner.pop_back();
+        if (inner == "char") return "ptr<int8>";
+        return "ptr<" + map_c_type(inner) + ">";
+    }
+    if (s == "int" || s == "int32_t" || s == "signed int" || s == "signed") return "int";
+    if (s == "int8_t" || s == "signed char" || s == "char") return "int8";
+    if (s == "int16_t" || s == "short") return "int16";
+    if (s == "int64_t" || s == "long long" || s == "long long int") return "int64";
+    if (s == "uint8_t" || s == "unsigned char") return "uint8";
+    if (s == "uint16_t" || s == "unsigned short") return "uint16";
+    if (s == "uint32_t" || s == "unsigned int" || s == "unsigned") return "uint32";
+    if (s == "uint64_t" || s == "unsigned long long") return "uint64";
+    if (s == "size_t") return "usize";
+    if (s == "float") return "float";
+    if (s == "double") return "float64";
+    if (s == "bool" || s == "_Bool") return "bool";
+    if (s == "void") return "void";
+    return s;
+}
+
+static std::string strip_c_comments_and_pp(const std::string& src) {
+    std::string out;
+    out.reserve(src.size());
+    size_t i = 0;
+    bool at_line_start = true;
+    while (i < src.size()) {
+        if (at_line_start && (src[i] == ' ' || src[i] == '\t')) { ++i; continue; }
+        if (at_line_start && src[i] == '#') {
+            while (i < src.size() && src[i] != '\n') ++i;
+            continue;
+        }
+        if (src[i] == '/' && i + 1 < src.size() && src[i + 1] == '/') {
+            while (i < src.size() && src[i] != '\n') ++i;
+            continue;
+        }
+        if (src[i] == '/' && i + 1 < src.size() && src[i + 1] == '*') {
+            i += 2;
+            while (i + 1 < src.size() && !(src[i] == '*' && src[i + 1] == '/')) ++i;
+            i = (i + 1 < src.size()) ? i + 2 : src.size();
+            continue;
+        }
+        out += src[i];
+        at_line_start = (src[i] == '\n');
+        ++i;
+    }
+    return out;
+}
+
+static void parse_c_header_protos(const std::string& src, const std::string& alias,
+                                  std::unordered_map<std::string, FnSig>& out) {
+    std::string cleaned = strip_c_comments_and_pp(src);
+    size_t start = 0;
+    while (start < cleaned.size()) {
+        size_t semi = cleaned.find(';', start);
+        if (semi == std::string::npos) break;
+        std::string stmt = cleaned.substr(start, semi - start);
+        start = semi + 1;
+        // Skip function bodies and typedefs/structs for the bootstrap subset.
+        if (stmt.find('{') != std::string::npos || stmt.find('}') != std::string::npos) continue;
+        size_t lp = stmt.find('(');
+        size_t rp = stmt.rfind(')');
+        if (lp == std::string::npos || rp == std::string::npos || rp < lp) continue;
+        std::string prefix = stmt.substr(0, lp);
+        while (!prefix.empty() && std::isspace(static_cast<unsigned char>(prefix.back()))) {
+            prefix.pop_back();
+        }
+        size_t name_end = prefix.size();
+        size_t name_start = name_end;
+        while (name_start > 0 && (std::isalnum(static_cast<unsigned char>(prefix[name_start - 1])) ||
+                                  prefix[name_start - 1] == '_')) {
+            --name_start;
+        }
+        if (name_start == name_end || name_start == 0) continue;
+        std::string fname = prefix.substr(name_start, name_end - name_start);
+        std::string ret_raw = prefix.substr(0, name_start);
+        if (ret_raw.find("typedef") != std::string::npos) continue;
+        FnSig sig;
+        sig.return_type = map_c_type(ret_raw);
+        if (sig.return_type.empty()) continue;
+
+        std::string params = stmt.substr(lp + 1, rp - lp - 1);
+        size_t ps = 0;
+        while (ps < params.size()) {
+            size_t comma = params.find(',', ps);
+            std::string p = (comma == std::string::npos) ? params.substr(ps)
+                                                         : params.substr(ps, comma - ps);
+            ps = (comma == std::string::npos) ? params.size() : comma + 1;
+            while (!p.empty() && std::isspace(static_cast<unsigned char>(p.front()))) p.erase(p.begin());
+            while (!p.empty() && std::isspace(static_cast<unsigned char>(p.back()))) p.pop_back();
+            if (p.empty() || p == "void") continue;
+            // Strip trailing parameter identifier if present.
+            size_t pe = p.size();
+            size_t pn = pe;
+            while (pn > 0 && (std::isalnum(static_cast<unsigned char>(p[pn - 1])) || p[pn - 1] == '_')) {
+                --pn;
+            }
+            if (pn > 0 && (std::isspace(static_cast<unsigned char>(p[pn - 1])) || p[pn - 1] == '*')) {
+                p = p.substr(0, pn);
+            }
+            sig.param_modes.push_back(PassMode::Borrow);
+            sig.param_types.push_back(map_c_type(p));
+        }
+        out[alias + "::" + fname] = std::move(sig);
+    }
+}
+
 class Checker {
 public:
     Checker(const Program& prog, DiagList& diags) : diags_(diags) {
+        for (const auto& imp : prog.c_imports) {
+            c_aliases_.insert(imp.alias);
+            if (!imp.is_system) {
+                std::string path = imp.header;
+                std::ifstream in(path, std::ios::binary);
+                if (!in) {
+                    size_t slash = imp.span.file.find_last_of("/\\");
+                    if (slash != std::string::npos) {
+                        path = imp.span.file.substr(0, slash + 1) + imp.header;
+                        in.open(path, std::ios::binary);
+                    }
+                }
+                if (in) {
+                    std::ostringstream ss;
+                    ss << in.rdbuf();
+                    parse_c_header_protos(ss.str(), imp.alias, c_fns_);
+                }
+            }
+        }
         for (const auto& sd : prog.structs) {
             structs_[sd.name] = &sd;
         }
@@ -345,6 +492,33 @@ private:
             diags_.error("E0301", span, "use of moved value '" + name + "'");
         } else if (v.state == InitState::Uninit) {
             diags_.error("E0304", span, "use of uninitialized variable '" + name + "'");
+        } else if (!v.backing_arena.empty()) {
+            VarInfo* av = lookup(v.backing_arena);
+            if (!av || av->arena_gen != v.backing_arena_gen) {
+                diags_.error("E0303", span,
+                             "cannot use arena-backed list '" + name + "' after arena '" +
+                             v.backing_arena + "' was reset or freed");
+            }
+        }
+    }
+
+    void bind_list_arena(VarInfo& info, const Expr* init_expr) {
+        info.backing_arena.clear();
+        info.backing_arena_gen = -1;
+        if (!init_expr) return;
+        if (init_expr->kind == Expr::Kind::AssocCall && is_list_type(init_expr->name) &&
+            init_expr->variant == "in" && init_expr->args.size() == 1 &&
+            init_expr->args[0].value && init_expr->args[0].value->kind == Expr::Kind::Var) {
+            std::string aname = init_expr->args[0].value->name;
+            if (VarInfo* av = lookup(aname)) {
+                info.backing_arena = aname;
+                info.backing_arena_gen = av->arena_gen;
+            }
+        } else if (init_expr->kind == Expr::Kind::Var) {
+            if (VarInfo* src = lookup(init_expr->name); src && !src->backing_arena.empty()) {
+                info.backing_arena = src->backing_arena;
+                info.backing_arena_gen = src->backing_arena_gen;
+            }
         }
     }
 
@@ -409,12 +583,14 @@ private:
                     declare(s.name, {s.type, s.is_const, init, s.array_len});
                     break;
                 }
+                VarInfo vi{s.type, s.is_const, init, -1};
                 if (s.expr) {
                     std::string et = check_expr(*s.expr, s.type);
                     check_assignable(*s.expr, et, s.type, s.span, "type mismatch");
+                    if (is_list_type(s.type)) bind_list_arena(vi, s.expr.get());
                     maybe_move_from_expr(*s.expr, s.type);
                 }
-                declare(s.name, {s.type, s.is_const, init, -1});
+                declare(s.name, vi);
                 break;
             }
             case Stmt::Kind::Assign: {
@@ -478,6 +654,7 @@ private:
                 s.type = v->type;
                 std::string et = check_expr(*s.expr, v->type);
                 check_assignable(*s.expr, et, v->type, s.span, "type mismatch");
+                if (is_list_type(v->type)) bind_list_arena(*v, s.expr.get());
                 maybe_move_from_expr(*s.expr, v->type);
                 v->state = InitState::Init;
                 break;
@@ -701,6 +878,13 @@ private:
                 }
                 std::string et = check_expr(*s.expr, current_ret_);
                 check_assignable(*s.expr, et, current_ret_, s.span, "return type mismatch");
+                if (is_list_type(current_ret_) && s.expr->kind == Expr::Kind::Var) {
+                    if (VarInfo* rv = lookup(s.expr->name); rv && !rv->backing_arena.empty()) {
+                        diags_.error("E0303", s.expr->span,
+                                     "cannot return arena-backed list '" + s.expr->name +
+                                     "' referencing local arena '" + rv->backing_arena + "'");
+                    }
+                }
                 maybe_move_from_expr(*s.expr, current_ret_);
                 break;
             }
@@ -917,8 +1101,8 @@ private:
                 }
                 auto it = enums_.find(e.name);
                 if (it == enums_.end()) {
-                    // Rewrite `var.method(args)` into MethodCall.
-                    if (lookup(e.name)) {
+                    // Rewrite `var.method(args)` or `c_alias.fn(args)` into MethodCall.
+                    if (lookup(e.name) || c_aliases_.count(e.name)) {
                         auto recv = std::make_unique<Expr>();
                         recv->kind = Expr::Kind::Var;
                         recv->span = e.span;
@@ -1059,10 +1243,6 @@ private:
                     diags_.error("E0201", e.span,
                                  "mismatched operand types for '" + e.op + "': '" + lt + "' and '" + rt +
                                  "' (cast explicitly)");
-                    return "";
-                }
-                if (e.op == "%" && is_float_type(lt)) {
-                    diags_.error("E0201", e.span, "'%' is not supported on float types");
                     return "";
                 }
                 e.resolved_type = lt;
@@ -1420,6 +1600,12 @@ private:
                 diags_.error("E0203", e.span, recv_type + "." + e.name + "() takes no arguments");
                 for (auto& a : e.args) check_expr(*a.value, "");
             }
+            if (e.name == "free" && e.lhs && e.lhs->kind == Expr::Kind::Var) {
+                if (VarInfo* lv = lookup(e.lhs->name)) {
+                    lv->backing_arena.clear();
+                    lv->backing_arena_gen = -1;
+                }
+            }
             ret = "void";
         }
         e.resolved_type = recv_type;
@@ -1492,6 +1678,44 @@ private:
     }
 
     std::string check_method_call(Expr& e) {
+        if (e.lhs && e.lhs->kind == Expr::Kind::Var && !lookup(e.lhs->name) &&
+            c_aliases_.count(e.lhs->name)) {
+            std::string alias = e.lhs->name;
+            std::string fname = e.name;
+            if (unsafe_depth_ == 0) {
+                diags_.error("E0502", e.span,
+                             "calling imported C function '" + alias + "." + fname +
+                             "' requires 'unsafe { ... }' (rule S12)");
+            }
+            e.kind = Expr::Kind::CCall;
+            e.variant = fname;
+            e.name = alias;
+            auto cit = c_fns_.find(alias + "::" + fname);
+            if (cit == c_fns_.end()) {
+                for (auto& a : e.args) check_expr(*a.value, "");
+                return "";
+            }
+            const FnSig& sig = cit->second;
+            if (e.args.size() != sig.param_types.size()) {
+                diags_.error("E0203", e.span,
+                             "wrong argument count for C function '" + alias + "." + fname + "'");
+                for (auto& a : e.args) check_expr(*a.value, "");
+                return sig.return_type;
+            }
+            for (size_t i = 0; i < e.args.size(); ++i) {
+                const CallArg& arg = e.args[i];
+                if (arg.mode != PassMode::Borrow) {
+                    diags_.error("E0302", arg.span,
+                                 std::string("C function argument expects 'borrow', got '") +
+                                 mode_name(arg.mode) + "'");
+                }
+                std::string at = check_expr(*arg.value, sig.param_types[i]);
+                check_assignable(*arg.value, at, sig.param_types[i], arg.value->span,
+                                 "C argument type mismatch");
+            }
+            e.resolved_type = sig.return_type;
+            return sig.return_type;
+        }
         std::string recv_type = check_expr(*e.lhs, "");
         if (recv_type.empty()) return "";
         if (recv_type == "string" || recv_type == "str") {
@@ -1531,6 +1755,11 @@ private:
                 if (!e.args.empty()) {
                     diags_.error("E0203", e.span, "Arena." + e.name + "() takes no arguments");
                     for (auto& a : e.args) check_expr(*a.value, "");
+                }
+                if (e.lhs && e.lhs->kind == Expr::Kind::Var) {
+                    if (VarInfo* av = lookup(e.lhs->name)) {
+                        av->arena_gen++;
+                    }
                 }
                 e.resolved_type = "Arena";
                 e.int_val = static_cast<int64_t>(PassMode::Mut);
@@ -1658,6 +1887,8 @@ private:
     std::unordered_map<std::string, const EnumDecl*> enums_;
     std::unordered_map<std::string, FnSig> fns_;
     std::unordered_map<std::string, FnSig> methods_;
+    std::unordered_set<std::string> c_aliases_;
+    std::unordered_map<std::string, FnSig> c_fns_;
     std::vector<Scope> scopes_;
     std::unordered_map<std::string, ActiveForBorrow> active_for_borrows_;
     std::string current_ret_;

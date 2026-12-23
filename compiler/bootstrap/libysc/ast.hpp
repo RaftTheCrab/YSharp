@@ -36,6 +36,7 @@ struct Expr {
         Unary,
         Binary,
         Call,
+        CCall,
         MethodCall,
         Cast,
         FieldAccess,
@@ -159,7 +160,15 @@ struct GlobalDecl {
     std::unique_ptr<Expr> init;
 };
 
+struct CImport {
+    std::string header;
+    bool is_system = false;
+    std::string alias;
+    SourceSpan span;
+};
+
 struct Program {
+    std::vector<CImport> c_imports;
     std::vector<StructDecl> structs;
     std::vector<EnumDecl> enums;
     std::vector<GlobalDecl> globals;

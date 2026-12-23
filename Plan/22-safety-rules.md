@@ -17,7 +17,7 @@ Every `tests/fail/*.ys` case and every entry in `errors/catalog.toml` cites one 
 | **S11** | Data-race freedom (`Send`) | Only `Send` types may be captured by `spawn` or sent over `Channel<T>`. `ptr<T>`, `Handle<T>`, and `Arena` are not `Send`. | `E0305` |
 | **S12** | Explicit `unsafe` boundary | Dereferencing/offsetting `ptr<T>`, casting pointers to/from integers, and calling `import c` functions are allowed only inside `unsafe { ... }`. | `E0501`, `E0502` |
 
-> **Note:** In the current bootstrap compiler (`ysc`), `E0308` is also emitted for mutating or reassigning `const` bindings, `const` lists, and read-only `for x in list` loop variables. `E0502` (`import c`) and `E0305`/`E0306` are not emitted yet.
+> **Note:** In the current bootstrap compiler (`ysc`), `E0308` is also emitted for mutating or reassigning `const` bindings, `const` lists, and read-only `for x in list` loop variables. `E0502` is emitted for calling `import c` functions outside `unsafe { ... }`. `E0305` and `E0306` are not emitted yet.
 
 ---
 

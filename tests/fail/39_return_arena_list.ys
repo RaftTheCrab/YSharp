@@ -1,0 +1,12 @@
+// expect_error: E0303
+List<int> escape_arena_list() {
+    Arena scratch = Arena.new(256);
+    List<int> nums = List<int>.in(mut scratch);
+    nums.push(42);
+    return nums;
+}
+
+int main() {
+    List<int> xs = escape_arena_list();
+    return xs[0];
+}

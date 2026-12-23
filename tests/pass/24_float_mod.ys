@@ -1,0 +1,18 @@
+// expect_exit: 42
+int main() {
+    float a = 7.5;
+    float b = 2.0;
+    float r = a % b;
+    if r != 1.5 {
+        return 1;
+    }
+
+    float64 x = 10.25;
+    float64 y = 4.0;
+    float64 d = x % y;
+    if d != 2.25 {
+        return 2;
+    }
+
+    return 42;
+}

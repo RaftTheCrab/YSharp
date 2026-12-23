@@ -90,8 +90,8 @@ Every test file carries header comments specifying expected behavior:
 ## 6. Current bootstrap layout (`compiler/bootstrap/`)
 The planned layout in section 1 is the long-term target. Today, the working bootstrap compiler lives in:
 - `compiler/bootstrap/libysc/`: `ast.hpp`, `diag.{hpp,cpp}`, `lexer.{hpp,cpp}`, `parser.{hpp,cpp}`, `sema.{hpp,cpp}`, `codegen_c.{hpp,cpp}`.
-- `compiler/bootstrap/cli/main.cpp`: CLI accepting `ysc <input.ys> [-o <out.c>] [--json]` (`--help` is not implemented yet).
-- `runtime/include/ys_runtime.h`: C17 runtime (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `ys_string`, `ys_arena_t`, `ys_list_t`).
-- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (23 pass + 35 fail = 58 passing tests).
-- **Emitted error codes:** `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0304`, `E0307`–`E0308`, `E0401`–`E0402`, `E0501`.
-- **Not yet implemented:** separate `safety.cpp` / `ir.cpp` passes, module resolution, `import c` (`E0502`), user-defined generics, and `Arena`/list borrow-duration tracking. (Automatic scope-exit cleanup for `Arena`/`List<T>` is emitted directly in `codegen_c.cpp`.)
+- `compiler/bootstrap/cli/main.cpp`: CLI accepting `ysc <input.ys> [-o <out.c>] [--json] [-h|--help]`.
+- `runtime/include/ys_runtime.h`: C17 runtime (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `<math.h>`, `ys_string`, `ys_arena_t`, `ys_list_t`).
+- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (25 pass + 39 fail = 64 passing tests).
+- **Emitted error codes:** `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0304`, `E0307`–`E0308`, `E0401`–`E0402`, `E0501`–`E0502`.
+- **Not yet implemented:** separate `safety.cpp` / `ir.cpp` passes, Y# module resolution, full C header preprocessing (`cl /EP`), user-defined generics, `Task<T>`/`Channel<T>` (`E0305`), and general escaping borrows (`E0306`). (Automatic scope-exit cleanup, `Arena`/list borrow-duration checks, float `%`, and bootstrap `import c`/`E0502` are implemented directly in `ysc`.)
