@@ -1,0 +1,39 @@
+import core.math as math;
+
+pub copy struct Vec2 {
+    float x;
+    float y;
+}
+
+pub Vec2 vec2_new(float x, float y) {
+    Vec2 v = { x: x, y: y };
+    return v;
+}
+
+pub Vec2 vec2_add(Vec2 a, Vec2 b) {
+    Vec2 v = { x: a.x + b.x, y: a.y + b.y };
+    return v;
+}
+
+pub Vec2 vec2_sub(Vec2 a, Vec2 b) {
+    Vec2 v = { x: a.x - b.x, y: a.y - b.y };
+    return v;
+}
+
+pub Vec2 vec2_scale(Vec2 a, float s) {
+    Vec2 v = { x: a.x * s, y: a.y * s };
+    return v;
+}
+
+pub float vec2_dot(Vec2 a, Vec2 b) {
+    return a.x * b.x + a.y * b.y;
+}
+
+pub float vec2_len_sq(Vec2 a) {
+    return vec2_dot(a, a);
+}
+
+pub Vec2 vec2_lerp(Vec2 a, Vec2 b, float t) {
+    Vec2 v = { x: math.lerp_f32(a.x, b.x, t), y: math.lerp_f32(a.y, b.y, t) };
+    return v;
+}

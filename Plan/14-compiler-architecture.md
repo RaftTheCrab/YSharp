@@ -92,6 +92,6 @@ The planned layout in section 1 is the long-term target. Today, the working boot
 - `compiler/bootstrap/libysc/`: `ast.hpp`, `diag.{hpp,cpp}`, `lexer.{hpp,cpp}`, `parser.{hpp,cpp}`, `c_interop.{hpp,cpp}`, `generics.{hpp,cpp}`, `sema.{hpp,cpp}`, `codegen_c.{hpp,cpp}`.
 - `compiler/bootstrap/cli/main.cpp`: CLI accepting `ysc <input.ys> [-o <out.c>] [--json] [-h|--help]`.
 - `runtime/include/ys_runtime.h`: C17 runtime (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `<math.h>`, `ys_string`, `ys_arena_t`, `ys_list_t`).
-- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (36 pass + 53 fail = 89 passing tests).
+- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (37 pass + 53 fail = 90 passing tests).
 - **Emitted error codes:** `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0308`, `E0401`–`E0402`, `E0501`–`E0502`, `E0601`–`E0603`.
 - **Note:** `errors/catalog.toml`, `tools/ysfmt.py`, `tools/yslsp.py` (Stages 1–5), `tools/ysharp.py`, `Task<T>`, `Channel<T>`, generic `interface` constraints, and optional `cl /EP` C header preprocessing are all in place. Separate `safety.cpp` / `ir.cpp` passes remain a future refactor.

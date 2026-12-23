@@ -43,29 +43,99 @@ static std::string mod_rel_path(const std::string& mpath) {
     return out + ".ys";
 }
 
+static std::string rewrite_type_name(const std::string& t,
+                                     const std::unordered_map<std::string, std::string>& type_map) {
+    auto it = type_map.find(t);
+    if (it != type_map.end()) return it->second;
+
+    if (!t.empty() && t.back() == '?') {
+        return rewrite_type_name(t.substr(0, t.size() - 1), type_map) + "?";
+    }
+    if (size_t bang = t.find('!'); bang != std::string::npos) {
+        std::string ok = rewrite_type_name(t.substr(0, bang), type_map);
+        std::string err = rewrite_type_name(t.substr(bang + 1), type_map);
+        return ok + "!" + err;
+    }
+    if (size_t lt = t.find('<'); lt != std::string::npos && t.back() == '>') {
+        std::string head = t.substr(0, lt);
+        std::string inner = t.substr(lt + 1, t.size() - lt - 2);
+        // Split top-level commas inside <...>
+        std::string out = head + "<";
+        int depth = 0;
+        size_t start = 0;
+        for (size_t i = 0; i <= inner.size(); ++i) {
+            if (i < inner.size()) {
+                if (inner[i] == '<') ++depth;
+                else if (inner[i] == '>') --depth;
+            }
+            if ((i == inner.size() || (inner[i] == ',' && depth == 0))) {
+                std::string part = inner.substr(start, i - start);
+                size_t a = part.find_first_not_of(" \t");
+                size_t b = part.find_last_not_of(" \t");
+                if (a != std::string::npos) part = part.substr(a, b - a + 1);
+                if (start > 0) out += ", ";
+                out += rewrite_type_name(part, type_map);
+                start = i + 1;
+            }
+        }
+        out += ">";
+        return out;
+    }
+    return t;
+}
+
 static void rewrite_mod_expr(ysc::Expr& e,
-                             const std::unordered_map<std::string, std::string>& fn_map) {
+                             const std::unordered_map<std::string, std::string>& fn_map,
+                             const std::unordered_map<std::string, std::string>& type_map,
+                             const std::unordered_map<std::string, ysc::ModuleExport>& child_map) {
     if (e.kind == ysc::Expr::Kind::Call) {
         auto it = fn_map.find(e.name);
         if (it != fn_map.end()) e.name = it->second;
+    } else if (e.kind == ysc::Expr::Kind::MethodCall && e.lhs &&
+               e.lhs->kind == ysc::Expr::Kind::Var) {
+        std::string key = e.lhs->name + "::" + e.name;
+        auto cit = child_map.find(key);
+        if (cit != child_map.end() && cit->second.is_pub) {
+            e.kind = ysc::Expr::Kind::Call;
+            e.name = cit->second.prefixed_name;
+            e.lhs.reset();
+        }
+    } else if (e.kind == ysc::Expr::Kind::EnumInit) {
+        std::string key = e.name + "::" + e.variant;
+        auto cit = child_map.find(key);
+        if (cit != child_map.end() && cit->second.is_pub) {
+            e.kind = ysc::Expr::Kind::Call;
+            e.name = cit->second.prefixed_name;
+            e.variant.clear();
+        } else {
+            e.name = rewrite_type_name(e.name, type_map);
+        }
+    } else if (e.kind == ysc::Expr::Kind::StructLit ||
+               e.kind == ysc::Expr::Kind::Cast || e.kind == ysc::Expr::Kind::AssocCall) {
+        e.name = rewrite_type_name(e.name, type_map);
+    } else if (e.kind == ysc::Expr::Kind::NoneLit) {
+        if (!e.name.empty()) e.name = rewrite_type_name(e.name, type_map);
     }
-    if (e.lhs) rewrite_mod_expr(*e.lhs, fn_map);
-    if (e.rhs) rewrite_mod_expr(*e.rhs, fn_map);
-    for (auto& a : e.args) rewrite_mod_expr(*a.value, fn_map);
-    for (auto& f : e.fields) rewrite_mod_expr(*f.value, fn_map);
-    for (auto& el : e.elems) rewrite_mod_expr(*el, fn_map);
+    if (e.lhs) rewrite_mod_expr(*e.lhs, fn_map, type_map, child_map);
+    if (e.rhs) rewrite_mod_expr(*e.rhs, fn_map, type_map, child_map);
+    for (auto& a : e.args) rewrite_mod_expr(*a.value, fn_map, type_map, child_map);
+    for (auto& f : e.fields) rewrite_mod_expr(*f.value, fn_map, type_map, child_map);
+    for (auto& el : e.elems) rewrite_mod_expr(*el, fn_map, type_map, child_map);
 }
 
 static void rewrite_mod_stmt(ysc::Stmt& s,
-                             const std::unordered_map<std::string, std::string>& fn_map) {
-    if (s.expr) rewrite_mod_expr(*s.expr, fn_map);
-    if (s.end_expr) rewrite_mod_expr(*s.end_expr, fn_map);
-    if (s.index_expr) rewrite_mod_expr(*s.index_expr, fn_map);
-    if (s.value) rewrite_mod_expr(*s.value, fn_map);
-    for (auto& b : s.body) rewrite_mod_stmt(*b, fn_map);
-    for (auto& b : s.else_body) rewrite_mod_stmt(*b, fn_map);
+                             const std::unordered_map<std::string, std::string>& fn_map,
+                             const std::unordered_map<std::string, std::string>& type_map,
+                             const std::unordered_map<std::string, ysc::ModuleExport>& child_map) {
+    if (!s.type.empty()) s.type = rewrite_type_name(s.type, type_map);
+    if (s.expr) rewrite_mod_expr(*s.expr, fn_map, type_map, child_map);
+    if (s.end_expr) rewrite_mod_expr(*s.end_expr, fn_map, type_map, child_map);
+    if (s.index_expr) rewrite_mod_expr(*s.index_expr, fn_map, type_map, child_map);
+    if (s.value) rewrite_mod_expr(*s.value, fn_map, type_map, child_map);
+    for (auto& b : s.body) rewrite_mod_stmt(*b, fn_map, type_map, child_map);
+    for (auto& b : s.else_body) rewrite_mod_stmt(*b, fn_map, type_map, child_map);
     for (auto& arm : s.arms) {
-        for (auto& b : arm.body) rewrite_mod_stmt(*b, fn_map);
+        for (auto& b : arm.body) rewrite_mod_stmt(*b, fn_map, type_map, child_map);
     }
 }
 
@@ -115,6 +185,11 @@ struct ModuleLoader {
                     return false;
                 }
 
+                size_t orig_globals = mprog.globals.size();
+                size_t orig_structs = mprog.structs.size();
+                size_t orig_enums = mprog.enums.size();
+                size_t orig_fns = mprog.functions.size();
+
                 std::vector<ysc::ModuleExport> child_exports;
                 if (!load_imports(target.string(), mprog, child_exports)) {
                     loading.erase(canon);
@@ -125,33 +200,68 @@ struct ModuleLoader {
                 std::string prefix = mod_slug(imp.module_path) + "__";
                 std::vector<ysc::ModuleExport> exports;
 
-                for (auto& g : mprog.globals) {
-                    std::string orig = g.name;
-                    g.name = prefix + orig;
-                    exports.push_back({"", imp.module_path, orig, g.name, g.is_pub});
+                std::unordered_map<std::string, std::string> type_map;
+                std::unordered_map<std::string, ysc::ModuleExport> child_map;
+                for (const auto& cex : child_exports) {
+                    child_map[cex.alias + "::" + cex.name] = cex;
+                    if (cex.is_pub) {
+                        type_map[cex.alias + "." + cex.name] = cex.prefixed_name;
+                    }
+                }
+                for (size_t i = 0; i < orig_structs; ++i) {
+                    type_map[mprog.structs[i].name] = prefix + mprog.structs[i].name;
+                }
+                for (size_t i = 0; i < orig_enums; ++i) {
+                    type_map[mprog.enums[i].name] = prefix + mprog.enums[i].name;
+                }
+
+                for (size_t i = 0; i < mprog.globals.size(); ++i) {
+                    auto& g = mprog.globals[i];
+                    if (i < orig_globals) {
+                        std::string orig = g.name;
+                        g.name = prefix + orig;
+                        g.type = rewrite_type_name(g.type, type_map);
+                        exports.push_back({"", imp.module_path, orig, g.name, g.is_pub});
+                    }
                     root.globals.push_back(std::move(g));
                 }
-                for (auto& sd : mprog.structs) {
-                    std::string orig = sd.name;
-                    sd.name = prefix + orig;
-                    exports.push_back({"", imp.module_path, orig, sd.name, sd.is_pub});
+                for (size_t i = 0; i < mprog.structs.size(); ++i) {
+                    auto& sd = mprog.structs[i];
+                    if (i < orig_structs) {
+                        std::string orig = sd.name;
+                        sd.name = prefix + orig;
+                        for (auto& f : sd.fields) f.type = rewrite_type_name(f.type, type_map);
+                        exports.push_back({"", imp.module_path, orig, sd.name, sd.is_pub});
+                    }
                     root.structs.push_back(std::move(sd));
                 }
-                for (auto& ed : mprog.enums) {
-                    std::string orig = ed.name;
-                    ed.name = prefix + orig;
-                    exports.push_back({"", imp.module_path, orig, ed.name, ed.is_pub});
+                for (size_t i = 0; i < mprog.enums.size(); ++i) {
+                    auto& ed = mprog.enums[i];
+                    if (i < orig_enums) {
+                        std::string orig = ed.name;
+                        ed.name = prefix + orig;
+                        for (auto& v : ed.variants) {
+                            for (auto& pt : v.payload_types) pt = rewrite_type_name(pt, type_map);
+                        }
+                        exports.push_back({"", imp.module_path, orig, ed.name, ed.is_pub});
+                    }
                     root.enums.push_back(std::move(ed));
                 }
                 std::unordered_map<std::string, std::string> fn_map;
-                for (auto& fn : mprog.functions) {
+                for (size_t i = 0; i < orig_fns; ++i) {
+                    auto& fn = mprog.functions[i];
                     std::string orig = fn.name;
                     fn.name = prefix + orig;
+                    fn.return_type = rewrite_type_name(fn.return_type, type_map);
+                    for (auto& p : fn.params) p.type = rewrite_type_name(p.type, type_map);
                     fn_map[orig] = fn.name;
                     exports.push_back({"", imp.module_path, orig, fn.name, fn.is_pub});
                 }
-                for (auto& fn : mprog.functions) {
-                    for (auto& st : fn.body) rewrite_mod_stmt(*st, fn_map);
+                for (size_t i = 0; i < mprog.functions.size(); ++i) {
+                    auto& fn = mprog.functions[i];
+                    if (i < orig_fns) {
+                        for (auto& st : fn.body) rewrite_mod_stmt(*st, fn_map, type_map, child_map);
+                    }
                     root.functions.push_back(std::move(fn));
                 }
                 for (auto& ci : mprog.c_imports) {

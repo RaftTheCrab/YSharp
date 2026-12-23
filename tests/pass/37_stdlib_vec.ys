@@ -1,0 +1,27 @@
+// expect_exit: 42
+import core.vec as v;
+
+int main() {
+    v.Vec2 a = v.vec2_new(3.0, 4.0);
+    v.Vec2 b = v.vec2_new(1.0, 2.0);
+    if v.vec2_len_sq(a) != 25.0 {
+        return 1;
+    }
+    v.Vec2 sum = v.vec2_add(a, b);
+    if sum.x != 4.0 || sum.y != 6.0 {
+        return 2;
+    }
+    v.Vec2 diff = v.vec2_sub(a, b);
+    if diff.x != 2.0 || diff.y != 2.0 {
+        return 3;
+    }
+    v.Vec2 sc = v.vec2_scale(b, 3.0);
+    if sc.x != 3.0 || sc.y != 6.0 {
+        return 4;
+    }
+    v.Vec2 mid = v.vec2_lerp(v.vec2_new(0.0, 0.0), v.vec2_new(10.0, 20.0), 0.5);
+    if mid.x != 5.0 || mid.y != 10.0 {
+        return 5;
+    }
+    return 42;
+}

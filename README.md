@@ -2,7 +2,7 @@
 
 A general-purpose, compiled, low-level programming language with **C-style syntax, safety by default, no lifetime annotations, and AI-friendly tooling**.
 
-> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (89/89 tests passing: 36 pass, 53 fail).
+> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (90/90 tests passing: 37 pass, 53 fail).
 
 ## Why Y#?
 - **Familiar, simple syntax:** C-style code, braces required, no preprocessor, no macros, no implicit conversions.
