@@ -50,7 +50,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
   - `Pool<T>` and `Handle<T>` generational slot storage (`Pool<T>.new()`, `insert(take T) -> Handle<T>`, `get(Handle<T>) -> T?`, `remove(Handle<T>) -> bool`, `len() -> usize`, `free()`), preventing stale-handle aliasing across slot reuse, with automatic scope-exit cleanup and `E0305` rejecting `Handle<T>` across `spawn`.
   - `Map<K, V>` open-addressing hash table (`int`, `int64`, or `string` keys) with `Map<K, V>.new()`, `insert(K, take V)`, `get(K) -> V?`, `contains(K) -> bool`, `remove(K) -> bool`, `len() -> usize`, `clear()`, `free()`, and automatic scope-exit cleanup.
 - C17 runtime header `runtime/include/ys_runtime.h` (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` arithmetic helpers, `ys_string`, `ys_str_eq`, string helper methods, print helpers, `ys_arena_t`/`ys_list_t` allocators and operations, `ys_task_t` thread spawn/join, `ys_channel_t` bounded queue, `ys_pool_t`/`ys_handle_t`, `ys_map_t`).
-- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (85 passing tests: 33 `tests/pass/`, 52 `tests/fail/`).
+- Build & test tooling: `scripts/build.bat` (auto-invokes MSVC `vcvars64.bat`) and `scripts/test.py` (86 passing tests: 33 `tests/pass/`, 53 `tests/fail/`).
 
 ### Fixed
 - Synced plan documents: resolved license/versioning status in `Plan/11-risks-and-first-steps.md`, added `access`/`fail`/`test` to keywords in `Plan/13-v1-language-spec.md`, and aligned allocation wording in `Plan/01-goal-and-principles.md`.
