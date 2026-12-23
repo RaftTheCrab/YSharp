@@ -1,0 +1,34 @@
+name: Feature / Design Proposal
+description: Propose a language, stdlib, or tooling change
+labels: ["proposal"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Motivation
+      description: What real example program or workflow needs this?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed design
+      description: Describe the syntax, behavior, or tooling change clearly.
+    validations:
+      required: true
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target version
+      options:
+        - v1
+        - v2
+        - v3
+        - Unsure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives / Trade-offs
+      description: Does this conflict with "one obvious way" or "no lifetime annotations"?

@@ -1,0 +1,35 @@
+name: Bug Report
+description: Report a bug in the Y# compiler, tooling, runtime, or spec
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Spec / Documentation (Plan/)
+        - Compiler (ysc)
+        - Safety / Soundness (S1-S12)
+        - Runtime / Stdlib
+        - Tooling / AI Workflow
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug or contradiction.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: Code snippet or document path showing the issue.
+      render: text
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
