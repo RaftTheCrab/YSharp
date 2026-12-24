@@ -1,0 +1,29 @@
+// expect_exit: 42
+import mod_interfaces as sc;
+
+impl sc.Score for int {
+    int points(int other) {
+        return self * other;
+    }
+}
+
+int score_of(sc.Score a, sc.Score b) {
+    return a.points(b);
+}
+
+int main() {
+    sc.Point p = { x: 4, y: 1 };
+    sc.Point q = { x: 2, y: 0 };
+    sc.Score sp = p;
+    sc.Score sq = q;
+    if sp.points(sq) != 42 {
+        return 1;
+    }
+    if score_of(p, q) != 42 {
+        return 2;
+    }
+    if score_of(6, 7) != 42 {
+        return 3;
+    }
+    return score_of(sp, sq);
+}

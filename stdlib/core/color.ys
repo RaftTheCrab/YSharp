@@ -1,0 +1,37 @@
+import core.math as math;
+
+pub copy struct Color {
+    float r;
+    float g;
+    float b;
+    float a;
+}
+
+pub Color color_new(float r, float g, float b, float alpha) {
+    Color c = { r: r, g: g, b: b, a: alpha };
+    return c;
+}
+
+pub Color color_rgb(float r, float g, float b) {
+    return color_new(r, g, b, 1.0);
+}
+
+pub Color color_add(Color x, Color y) {
+    Color c = { r: x.r + y.r, g: x.g + y.g, b: x.b + y.b, a: x.a + y.a };
+    return c;
+}
+
+pub Color color_scale(Color x, float s) {
+    Color c = { r: x.r * s, g: x.g * s, b: x.b * s, a: x.a * s };
+    return c;
+}
+
+pub Color color_lerp(Color x, Color y, float t) {
+    Color c = { r: math.lerp_f32(x.r, y.r, t), g: math.lerp_f32(x.g, y.g, t), b: math.lerp_f32(x.b, y.b, t), a: math.lerp_f32(x.a, y.a, t) };
+    return c;
+}
+
+pub Color color_clamp(Color x) {
+    Color c = { r: math.clamp_f32(x.r, 0.0, 1.0), g: math.clamp_f32(x.g, 0.0, 1.0), b: math.clamp_f32(x.b, 0.0, 1.0), a: math.clamp_f32(x.a, 0.0, 1.0) };
+    return c;
+}

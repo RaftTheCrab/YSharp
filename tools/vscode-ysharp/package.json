@@ -1,12 +1,16 @@
 {
   "name": "ysharp",
   "displayName": "Y# (YSharp)",
-  "description": "Syntax highlighting and language configuration for Y# (.ys) source files.",
-  "version": "0.1.0",
+  "description": "Syntax highlighting, language configuration and LSP client for Y# (.ys) source files.",
+  "version": "0.2.0",
   "publisher": "raftthecrab",
   "engines": {
     "vscode": "^1.85.0"
   },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:ysharp"
+  ],
   "categories": [
     "Programming Languages"
   ],

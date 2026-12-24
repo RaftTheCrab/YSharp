@@ -19,6 +19,8 @@ cl /nologo /std:c++20 /EHsc /W4 /I compiler\bootstrap\libysc ^
     compiler\bootstrap\libysc\c_interop.cpp ^
     compiler\bootstrap\libysc\generics.cpp ^
     compiler\bootstrap\libysc\sema.cpp ^
+    compiler\bootstrap\libysc\codegen_types.cpp ^
+    compiler\bootstrap\libysc\codegen_iface.cpp ^
     compiler\bootstrap\libysc\codegen_c.cpp ^
     /Fo:build\ /Fe:build\ysc.exe || exit /b 1
 

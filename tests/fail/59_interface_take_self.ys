@@ -1,0 +1,18 @@
+// expect_error: E0203
+interface Counter {
+    void reset(take self);
+}
+
+copy struct Box {
+    int n;
+}
+
+impl Counter for Box {
+    void reset(mut self) {
+        self.n = 0;
+    }
+}
+
+int main() {
+    return 0;
+}

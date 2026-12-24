@@ -223,16 +223,26 @@ Program Parser::parse_program() {
                 m.name = std::string(mn.text);
                 m.span = mn.span;
                 expect(TokenKind::LParen, "'('");
+                bool has_self = false;
                 if (peek().kind != TokenKind::RParen) {
                     while (true) {
-                        Param p;
-                        if (match(TokenKind::KwMut)) p.mode = PassMode::Mut;
-                        else if (match(TokenKind::KwTake)) p.mode = PassMode::Take;
-                        p.type = parse_type();
-                        const Token& pn = expect(TokenKind::Ident, "parameter name");
-                        p.name = std::string(pn.text);
-                        p.span = pn.span;
-                        m.params.push_back(std::move(p));
+                        PassMode mode = PassMode::Borrow;
+                        if (match(TokenKind::KwMut)) mode = PassMode::Mut;
+                        else if (match(TokenKind::KwTake)) mode = PassMode::Take;
+                        if (!has_self && peek().kind == TokenKind::Ident && peek().text == "self" &&
+                            (peek(1).kind == TokenKind::Comma || peek(1).kind == TokenKind::RParen)) {
+                            m.self_mode = mode;
+                            has_self = true;
+                            advance();
+                        } else {
+                            Param p;
+                            p.mode = mode;
+                            p.type = parse_type();
+                            const Token& pn = expect(TokenKind::Ident, "parameter name");
+                            p.name = std::string(pn.text);
+                            p.span = pn.span;
+                            m.params.push_back(std::move(p));
+                        }
                         if (!match(TokenKind::Comma)) break;
                     }
                 }

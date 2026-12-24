@@ -1,0 +1,57 @@
+// expect_exit: 42
+interface Shape {
+    int area();
+}
+
+copy struct Rect {
+    int w;
+    int h;
+}
+
+copy struct Square {
+    int side;
+}
+
+impl Shape for Rect {
+    int area() {
+        return self.w * self.h;
+    }
+}
+
+impl Shape for Square {
+    int area() {
+        return self.side * self.side;
+    }
+}
+
+int total(Shape a, Shape b) {
+    return a.area() + b.area();
+}
+
+Shape pick(int side) {
+    Square s = { side: side };
+    return s;
+}
+
+int main() {
+    Rect r = { w: 3, h: 4 };
+    Shape sr = r;
+    Shape s = sr;
+    Square q = { side: 5 };
+    Shape sq = q;
+    Shape p = pick(6);
+    if s.area() != 12 {
+        return 1;
+    }
+    if sq.area() != 25 {
+        return 2;
+    }
+    if p.area() != 36 {
+        return 3;
+    }
+    int sum = total(s, sq);
+    if sum != 37 {
+        return 4;
+    }
+    return sum + 5;
+}

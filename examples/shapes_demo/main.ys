@@ -1,0 +1,114 @@
+import core.vec3 as v3;
+import core.color as col;
+import io.console as out;
+
+interface Shape {
+    float area();
+    float perimeter();
+    string name();
+    bool larger(Self other);
+}
+
+copy struct Circle {
+    float radius;
+}
+
+copy struct Rect {
+    float width;
+    float height;
+}
+
+impl Shape for Circle {
+    float area() {
+        return 3.14159 * self.radius * self.radius;
+    }
+    float perimeter() {
+        return 2.0 * 3.14159 * self.radius;
+    }
+    string name() {
+        if self.area() > 0.0 {
+            return "circle";
+        }
+        return "empty";
+    }
+    bool larger(Circle other) {
+        return self.area() >= other.area();
+    }
+}
+
+impl Shape for Rect {
+    float area() {
+        return self.width * self.height;
+    }
+    float perimeter() {
+        return 2.0 * (self.width + self.height);
+    }
+    string name() {
+        if self.area() > 0.0 {
+            return "rect";
+        }
+        return "empty";
+    }
+    bool larger(Rect other) {
+        return self.area() >= other.area();
+    }
+}
+
+float total_area(Shape a, Shape b, Shape c) {
+    return a.area() + b.area() + c.area();
+}
+
+int main() {
+    Circle c = { radius: 2.0 };
+    Rect r = { width: 3.0, height: 4.0 };
+    Rect s = { width: 2.0, height: 2.0 };
+    Shape sh1 = c;
+    Shape sh2 = r;
+    Shape sh3 = s;
+
+    float area = total_area(sh1, sh2, sh3);
+    if area < 28.56 || area > 28.57 {
+        return 1;
+    }
+    if sh2.perimeter() != 14.0 {
+        return 2;
+    }
+    if sh2.name() != "rect" {
+        return 3;
+    }
+    Circle small = { radius: 1.0 };
+    Shape sh4 = small;
+    if !sh1.larger(sh4) {
+        return 4;
+    }
+    if sh3.larger(sh2) {
+        return 5;
+    }
+    if !sh2.larger(sh3) {
+        return 6;
+    }
+
+    col.Color warm = col.color_rgb(1.0, 0.5, 0.0);
+    col.Color cool = col.color_rgb(0.0, 0.5, 1.0);
+    col.Color mix = col.color_lerp(warm, cool, 0.5);
+    if mix.r != 0.5 || mix.g != 0.5 || mix.b != 0.5 {
+        return 7;
+    }
+
+    v3.Vec3 pos = v3.vec3_new(0.0, 0.0, 0.0);
+    v3.Vec3 vel = v3.vec3_new(1.0, 2.0, -1.0);
+    v3.Vec3 next = v3.vec3_add(pos, v3.vec3_scale(vel, 2.0));
+    if next.x != 2.0 || next.y != 4.0 || next.z != -2.0 {
+        return 8;
+    }
+    if v3.vec3_len_sq(vel) != 6.0 {
+        return 9;
+    }
+
+    out.write_line("shapes_demo ok");
+    out.write_line(sh1.name());
+    out.write_line(sh2.name());
+    out.write_line_float(area);
+    out.write_line_int(3);
+    return 0;
+}

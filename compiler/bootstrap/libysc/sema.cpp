@@ -1,4 +1,5 @@
 #include "sema.hpp"
+#include "sema_types.hpp"
 #include "c_interop.hpp"
 #include "generics.hpp"
 
@@ -28,154 +29,7 @@ struct VarInfo {
 
 using Scope = std::unordered_map<std::string, VarInfo>;
 
-static bool is_opt(const std::string& type) {
-    return !type.empty() && type.back() == '?';
-}
-
-static std::string opt_inner(const std::string& type) {
-    return is_opt(type) ? type.substr(0, type.size() - 1) : type;
-}
-
-static bool is_result(const std::string& type) {
-    return type.find('!') != std::string::npos;
-}
-
-static std::string result_ok(const std::string& type) {
-    size_t pos = type.find('!');
-    return pos == std::string::npos ? type : type.substr(0, pos);
-}
-
-static std::string result_err(const std::string& type) {
-    size_t pos = type.find('!');
-    return pos == std::string::npos ? "" : type.substr(pos + 1);
-}
-
-static bool is_ptr_type(const std::string& type) {
-    return type.size() > 5 && type.compare(0, 4, "ptr<") == 0 && type.back() == '>';
-}
-
-static std::string ptr_inner(const std::string& type) {
-    return is_ptr_type(type) ? type.substr(4, type.size() - 5) : type;
-}
-
-static bool is_list_type(const std::string& type) {
-    return type.size() > 6 && type.compare(0, 5, "List<") == 0 && type.back() == '>';
-}
-
-static std::string list_elem(const std::string& type) {
-    return is_list_type(type) ? type.substr(5, type.size() - 6) : type;
-}
-
-static bool is_task_type(const std::string& type) {
-    return type.size() > 6 && type.compare(0, 5, "Task<") == 0 && type.back() == '>';
-}
-
-static std::string task_inner(const std::string& type) {
-    return is_task_type(type) ? type.substr(5, type.size() - 6) : type;
-}
-
-static bool is_channel_type(const std::string& type) {
-    return type.size() > 9 && type.compare(0, 8, "Channel<") == 0 && type.back() == '>';
-}
-
-static std::string channel_inner(const std::string& type) {
-    return is_channel_type(type) ? type.substr(8, type.size() - 9) : type;
-}
-
-static bool is_handle_type(const std::string& type) {
-    return type.size() > 8 && type.compare(0, 7, "Handle<") == 0 && type.back() == '>';
-}
-
-static std::string handle_inner(const std::string& type) {
-    return is_handle_type(type) ? type.substr(7, type.size() - 8) : type;
-}
-
-static bool is_pool_type(const std::string& type) {
-    return type.size() > 6 && type.compare(0, 5, "Pool<") == 0 && type.back() == '>';
-}
-
-static std::string pool_inner(const std::string& type) {
-    return is_pool_type(type) ? type.substr(5, type.size() - 6) : type;
-}
-
-static bool is_map_type(const std::string& type) {
-    return type.size() > 6 && type.compare(0, 4, "Map<") == 0 && type.back() == '>';
-}
-
-static bool map_kv(const std::string& type, std::string& k, std::string& v) {
-    if (!is_map_type(type)) return false;
-    std::string inner = type.substr(4, type.size() - 5);
-    int depth = 0;
-    for (size_t i = 0; i < inner.size(); ++i) {
-        if (inner[i] == '<') ++depth;
-        else if (inner[i] == '>') --depth;
-        else if (inner[i] == ',' && depth == 0) {
-            k = inner.substr(0, i);
-            v = inner.substr(i + 1);
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool is_signed_int(const std::string& t) {
-    return t == "int" || t == "int8" || t == "int16" || t == "int32" || t == "int64";
-}
-
-static bool is_unsigned_int(const std::string& t) {
-    return t == "uint8" || t == "uint16" || t == "uint32" || t == "uint64" || t == "usize";
-}
-
-static bool is_int_type(const std::string& t) {
-    return is_signed_int(t) || is_unsigned_int(t);
-}
-
-static bool is_float_type(const std::string& t) {
-    return t == "float" || t == "float32" || t == "float64";
-}
-
-static bool is_numeric_type(const std::string& t) {
-    return is_int_type(t) || is_float_type(t);
-}
-
-static std::string canon_type(const std::string& t) {
-    if (is_result(t)) return canon_type(result_ok(t)) + "!" + canon_type(result_err(t));
-    if (is_opt(t)) return canon_type(opt_inner(t)) + "?";
-    if (is_ptr_type(t)) return "ptr<" + canon_type(ptr_inner(t)) + ">";
-    if (is_list_type(t)) return "List<" + canon_type(list_elem(t)) + ">";
-    if (is_task_type(t)) return "Task<" + canon_type(task_inner(t)) + ">";
-    if (is_channel_type(t)) return "Channel<" + canon_type(channel_inner(t)) + ">";
-    if (is_pool_type(t)) return "Pool<" + canon_type(pool_inner(t)) + ">";
-    if (is_handle_type(t)) return "Handle<" + canon_type(handle_inner(t)) + ">";
-    if (is_map_type(t)) {
-        std::string k, v;
-        if (map_kv(t, k, v)) return "Map<" + canon_type(k) + "," + canon_type(v) + ">";
-    }
-    if (t == "int32") return "int";
-    if (t == "float32") return "float";
-    if (t == "str") return "string";
-    return t;
-}
-
-static bool same_type(const std::string& a, const std::string& b) {
-    return canon_type(a) == canon_type(b);
-}
-
-// Root variable name of a place expression (e.g. `p.x` -> `p`).
-static std::string root_place(const Expr& e) {
-    if (e.kind == Expr::Kind::Var) return e.name;
-    if (e.kind == Expr::Kind::FieldAccess && e.lhs) return root_place(*e.lhs);
-    return "";
-}
-
-static const char* mode_name(PassMode m) {
-    switch (m) {
-        case PassMode::Borrow: return "borrow";
-        case PassMode::Mut:    return "mut";
-        case PassMode::Take:   return "take";
-    }
-    return "borrow";
-}
+using namespace sema_detail;
 
 class Checker {
 public:
@@ -234,10 +88,20 @@ public:
         }
         for (const auto& id : prog.interfaces) {
             interfaces_[id.name] = &id;
+            for (const auto& m : id.methods) {
+                if (m.self_mode == PassMode::Take) {
+                    diags_.error("E0203", m.span,
+                                 "interface method '" + m.name +
+                                     "' cannot use 'take self'; use 'self' or 'mut self'");
+                }
+            }
         }
         for (const auto& imp : prog.impls) {
             if (!imp.interface_name.empty()) {
-                impl_ifaces_[canon_type(imp.target_type)].insert(iface_key(imp.interface_name));
+                std::string ikey = iface_key(imp.interface_name);
+                impl_ifaces_[canon_type(imp.target_type)].insert(ikey);
+                if (!iface_send_ok_.count(ikey)) iface_send_ok_[ikey] = true;
+                if (!is_send_type(canon_type(imp.target_type))) iface_send_ok_[ikey] = false;
             }
             for (const auto& m : imp.methods) {
                 std::vector<PassMode> pmodes;
@@ -307,6 +171,27 @@ public:
         for (const auto& ed : prog.enums) {
             check_enum(ed);
         }
+        for (auto& id : prog.interfaces) {
+            for (auto& m : id.methods) {
+                if (m.return_type != "Self") {
+                    m.return_type = resolve_type(m.return_type, m.span);
+                    if (!is_known_type(m.return_type)) {
+                        diags_.error("E0203", m.span,
+                                     "unknown return type '" + m.return_type +
+                                     "' in interface '" + id.name + "'");
+                    }
+                }
+                for (auto& p : m.params) {
+                    if (p.type == "Self") continue;
+                    p.type = resolve_type(p.type, p.span);
+                    if (!is_known_type(p.type)) {
+                        diags_.error("E0203", p.span,
+                                     "unknown parameter type '" + p.type +
+                                     "' in interface '" + id.name + "'");
+                    }
+                }
+            }
+        }
         push_scope();
         for (auto& g : prog.globals) {
             check_global(g);
@@ -328,6 +213,43 @@ public:
                                          "type '" + imp.target_type + "' is missing method '" +
                                          req.name + "' required by interface '" +
                                          imp.interface_name + "'");
+                            continue;
+                        }
+                        const FnDecl* impl_fn = nullptr;
+                        for (const auto& m : imp.methods) {
+                            if (m.name == req.name) { impl_fn = &m; break; }
+                        }
+                        if (!impl_fn) continue;
+                        auto subst_self = [&](const std::string& t) {
+                            return t == "Self" ? imp.target_type : t;
+                        };
+                        size_t self_off = 0;
+                        PassMode impl_self_mode = PassMode::Borrow;
+                        if (!impl_fn->params.empty() && impl_fn->params[0].name == "self") {
+                            self_off = 1;
+                            impl_self_mode = impl_fn->params[0].mode;
+                        }
+                        bool sig_ok =
+                            impl_self_mode == req.self_mode &&
+                            canon_type(subst_self(req.return_type)) ==
+                                canon_type(resolve_type(impl_fn->return_type, impl_fn->span)) &&
+                            impl_fn->params.size() == req.params.size() + self_off;
+                        if (sig_ok) {
+                            for (size_t pi = 0; pi < req.params.size(); ++pi) {
+                                const Param& actual = impl_fn->params[pi + self_off];
+                                if (actual.mode != req.params[pi].mode ||
+                                    canon_type(subst_self(req.params[pi].type)) !=
+                                        canon_type(resolve_type(actual.type, actual.span))) {
+                                    sig_ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!sig_ok) {
+                            diags_.error("E0203", impl_fn->span,
+                                         "method '" + req.name +
+                                         "' does not match the declaration in interface '" +
+                                         imp.interface_name + "'");
                         }
                     }
                 }
@@ -347,6 +269,51 @@ public:
         pop_scope();
         for (auto& sd : mono_structs_) prog.structs.push_back(std::move(sd));
         for (auto& fn : mono_fns_) prog.functions.push_back(std::move(fn));
+        check_iface_impl_fields(prog);
+    }
+
+    // Interface typedefs hold every implementing type in a union, so an implementing type
+    // cannot itself store an interface by value (that would make the C type definitions cyclic).
+    void check_iface_impl_fields(const Program& prog) {
+        std::unordered_map<std::string, std::vector<std::string>> member_types;
+        for (const auto& sd : prog.structs) {
+            if (!sd.type_params.empty()) continue;
+            std::vector<std::string> ms;
+            ms.reserve(sd.fields.size());
+            for (const auto& f : sd.fields) ms.push_back(f.type);
+            member_types[sd.name] = std::move(ms);
+        }
+        for (const auto& ed : prog.enums) {
+            std::vector<std::string> ms;
+            for (const auto& v : ed.variants) {
+                for (const auto& pt : v.payload_types) ms.push_back(pt);
+            }
+            member_types[ed.name] = std::move(ms);
+        }
+        for (const auto& imp : prog.impls) {
+            if (imp.interface_name.empty()) continue;
+            std::unordered_set<std::string> seen;
+            if (type_has_iface_member(imp.target_type, member_types, seen)) {
+                diags_.error("E0203", imp.span,
+                             "type '" + imp.target_type + "' implements interface '" +
+                                 imp.interface_name +
+                                 "' so it cannot store interface values by value");
+            }
+        }
+    }
+
+    bool type_has_iface_member(
+        const std::string& t,
+        const std::unordered_map<std::string, std::vector<std::string>>& member_types,
+        std::unordered_set<std::string>& seen) const {
+        if (is_iface_type(t)) return true;
+        if (!seen.insert(canon_type(t)).second) return false;
+        auto it = member_types.find(t);
+        if (it == member_types.end()) return false;
+        for (const auto& m : it->second) {
+            if (type_has_iface_member(m, member_types, seen)) return true;
+        }
+        return false;
     }
 
 private:
@@ -369,6 +336,7 @@ private:
     bool is_copy_type(const std::string& type) const {
         if (is_result(type)) return is_copy_type(result_ok(type)) && is_copy_type(result_err(type));
         if (is_opt(type)) return is_copy_type(opt_inner(type));
+        if (interfaces_.count(type)) return true;
         if (is_ptr_type(type) || is_handle_type(type)) return true;
         if (is_numeric_type(type) || type == "bool") return true;
         auto it = structs_.find(type);
@@ -377,8 +345,26 @@ private:
         return eit != enums_.end() && eit->second->is_copy;
     }
 
+    bool is_iface_type(const std::string& type) const {
+        return interfaces_.count(type) || interfaces_.count(canon_type(type)) ||
+               interfaces_.count(iface_key(type)) > 0;
+    }
+
+    bool has_iface_by_value(const std::string& type) const {
+        if (type.empty()) return false;
+        if (is_opt(type)) return has_iface_by_value(opt_inner(type));
+        if (is_result(type)) return has_iface_by_value(result_ok(type)) || has_iface_by_value(result_err(type));
+        if (is_ptr_type(type) || is_list_type(type) || is_map_type(type) || is_channel_type(type) ||
+            is_pool_type(type) || is_task_type(type)) {
+            return false;
+        }
+        return is_iface_type(type);
+    }
+
     bool is_send_type(const std::string& type) const {
         if (is_ptr_type(type) || is_handle_type(type) || type == "Arena") return false;
+        auto iit = iface_send_ok_.find(type);
+        if (iit != iface_send_ok_.end()) return iit->second;
         if (is_task_type(type)) return is_send_type(task_inner(type));
         if (is_channel_type(type)) return is_send_type(channel_inner(type));
         if (is_result(type)) return is_send_type(result_ok(type)) && is_send_type(result_err(type));
@@ -460,7 +446,8 @@ private:
         }
         return is_numeric_type(type) || type == "bool" || type == "void" ||
                type == "string" || type == "str" || type == "Arena" ||
-               structs_.count(type) > 0 || enums_.count(type) > 0;
+               structs_.count(type) > 0 || enums_.count(type) > 0 ||
+               interfaces_.count(type) > 0;
     }
 
     std::string resolve_type(const std::string& type, const SourceSpan& span) {
@@ -560,6 +547,11 @@ private:
         inst.span = tmpl.span;
         for (const auto& f : tmpl.fields) {
             std::string ft = resolve_type(subst_type(f.type, tmap), span);
+            if (has_iface_by_value(ft) && !is_iface_type(ft)) {
+                diags_.error("E0203", span,
+                             "interface type '" + ft +
+                                 "' must be stored directly, not as an optional or fallible field");
+            }
             inst.fields.push_back({ft, f.name, f.span});
         }
         mono_structs_.push_back(std::move(inst));
@@ -665,6 +657,27 @@ private:
                          "' must be unwrapped before use");
             return false;
         }
+        std::string ikey = iface_key(expected);
+        if (interfaces_.count(ikey)) {
+            std::string ck = canon_type(actual);
+            auto impl_it = impl_ifaces_.find(ck);
+            if (impl_it == impl_ifaces_.end() || !impl_it->second.count(ikey)) {
+                diags_.error("E0203", span,
+                             std::string(context) + ": type '" + actual +
+                             "' does not implement interface '" + expected + "'");
+                return false;
+            }
+            if (!is_copy_type(actual)) {
+                diags_.error("E0203", span,
+                             std::string(context) + ": type '" + actual +
+                             "' is not copyable and cannot be stored in interface value '" +
+                             expected + "'");
+                return false;
+            }
+            e.wrap_iface_type = ikey;
+            e.wrap_iface_from = ck;
+            return true;
+        }
         diags_.error("E0201", span,
                      std::string(context) + ": expected '" + expected + "', got '" + actual + "'");
         return false;
@@ -684,6 +697,10 @@ private:
             for (const auto& pt : v.payload_types) {
                 if (!is_known_type(pt)) {
                     diags_.error("E0203", v.span, "unknown payload type '" + pt + "'");
+                } else if (has_iface_by_value(pt) && !is_iface_type(pt)) {
+                    diags_.error("E0203", v.span,
+                                 "interface type '" + pt +
+                                     "' must be stored directly, not as an optional or fallible payload");
                 } else if (ed.is_copy && !is_copy_type(pt)) {
                     diags_.error("E0204", v.span,
                                  "copy enum '" + ed.name + "' cannot contain non-copy payload '" + pt + "'");
@@ -706,6 +723,11 @@ private:
             if (!is_known_type(f.type)) {
                 diags_.error("E0203", f.span, "unknown field type '" + f.type + "'");
                 continue;
+            }
+            if (has_iface_by_value(f.type) && !is_iface_type(f.type)) {
+                diags_.error("E0203", f.span,
+                             "interface type '" + f.type +
+                                 "' must be stored directly, not as an optional or fallible field");
             }
             if (sd.is_copy && !is_copy_type(f.type)) {
                 diags_.error("E0204", f.span,
@@ -1473,9 +1495,14 @@ private:
                 for (size_t i = 0; i < e.args.size(); ++i) {
                     std::string at = check_expr(*e.args[i].value, v->payload_types[i]);
                     if (!at.empty() && !same_type(at, v->payload_types[i])) {
-                        diags_.error("E0201", e.args[i].value->span,
-                                     "payload type mismatch: expected '" + v->payload_types[i] +
-                                     "', got '" + at + "'");
+                        if (is_iface_type(v->payload_types[i])) {
+                            check_assignable(*e.args[i].value, at, v->payload_types[i],
+                                             e.args[i].value->span, "payload type mismatch");
+                        } else {
+                            diags_.error("E0201", e.args[i].value->span,
+                                         "payload type mismatch: expected '" + v->payload_types[i] +
+                                         "', got '" + at + "'");
+                        }
                     }
                     maybe_move_from_expr(*e.args[i].value, v->payload_types[i]);
                 }
@@ -1498,8 +1525,12 @@ private:
                     }
                     std::string vt = check_expr(*fi.value, f->type);
                     if (!vt.empty() && !same_type(vt, f->type)) {
-                        diags_.error("E0201", fi.span,
-                                     "field '" + fi.name + "' expects '" + f->type + "', got '" + vt + "'");
+                        if (is_iface_type(f->type)) {
+                            check_assignable(*fi.value, vt, f->type, fi.span, "field type mismatch");
+                        } else {
+                            diags_.error("E0201", fi.span,
+                                         "field '" + fi.name + "' expects '" + f->type + "', got '" + vt + "'");
+                        }
                     }
                     maybe_move_from_expr(*fi.value, f->type);
                 }
@@ -2156,6 +2187,81 @@ private:
         return sig.return_type;
     }
 
+    std::string check_iface_method_call(Expr& e, const std::string& recv_type) {
+        const InterfaceDecl* iface = interfaces_.at(recv_type);
+        const InterfaceMethod* im = nullptr;
+        for (const auto& m : iface->methods) {
+            if (m.name == e.name) { im = &m; break; }
+        }
+        if (!im) {
+            diags_.error("E0203", e.span,
+                         "interface '" + recv_type + "' has no method '" + e.name + "'");
+            for (auto& arg : e.args) check_expr(*arg.value, "");
+            return "";
+        }
+        check_mut_receiver(e, im->self_mode);
+        std::string recv_root = root_place(*e.lhs);
+        auto iface_ret = [&]() {
+            return im->return_type == "Self" ? recv_type : im->return_type;
+        };
+        if (e.args.size() != im->params.size()) {
+            diags_.error("E0203", e.span, "wrong argument count for method '" + e.name + "'");
+            for (auto& arg : e.args) check_expr(*arg.value, "");
+            return iface_ret();
+        }
+        std::unordered_set<std::string> exclusive_roots;
+        std::unordered_set<std::string> read_roots;
+        if (im->self_mode == PassMode::Mut && !recv_root.empty()) {
+            exclusive_roots.insert(recv_root);
+        }
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            const CallArg& arg = e.args[i];
+            const Param& p = im->params[i];
+            if (arg.mode != p.mode) {
+                diags_.error("E0302", arg.span,
+                             std::string("expected '") + mode_name(p.mode) +
+                                 "' argument for parameter '" + p.name + "', got '" +
+                                 mode_name(arg.mode) + "'");
+            }
+            std::string pt = p.type == "Self" ? recv_type : p.type;
+            std::string at = check_expr(*arg.value, pt);
+            if (!at.empty()) {
+                if (p.mode != PassMode::Borrow && !same_type(at, pt)) {
+                    diags_.error("E0203", arg.value->span,
+                                 std::string("type mismatch: '") + mode_name(p.mode) +
+                                     "' interface parameter '" + p.name +
+                                     "' must be an interface value of type '" + pt +
+                                     "', got '" + at + "'");
+                } else {
+                    check_assignable(*arg.value, at, pt, arg.value->span, "argument type mismatch");
+                }
+            }
+            std::string root = root_place(*arg.value);
+            if (!root.empty()) {
+                if (arg.mode == PassMode::Mut) {
+                    if (read_roots.count(root) || exclusive_roots.count(root) ||
+                        (!recv_root.empty() && recv_root == root)) {
+                        diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
+                    }
+                    exclusive_roots.insert(root);
+                } else if (arg.mode == PassMode::Take) {
+                    if (exclusive_roots.count(root)) {
+                        diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
+                    }
+                    exclusive_roots.insert(root);
+                } else {
+                    if (exclusive_roots.count(root)) {
+                        diags_.error("E0303", arg.span, "overlapping borrow of '" + root + "'");
+                    }
+                    read_roots.insert(root);
+                }
+            }
+        }
+        e.resolved_type = recv_type;
+        e.int_val = static_cast<int64_t>(im->self_mode);
+        return iface_ret();
+    }
+
     std::string check_method_call(Expr& e) {
         // Cross-module payload enum variant: `mod.Enum.Variant(args...)`.
         if (e.lhs && e.lhs->kind == Expr::Kind::FieldAccess &&
@@ -2238,6 +2344,7 @@ private:
         }
         std::string recv_type = check_expr(*e.lhs, "");
         if (recv_type.empty()) return "";
+        if (interfaces_.count(recv_type)) return check_iface_method_call(e, recv_type);
         if (recv_type == "string" || recv_type == "str") {
             e.resolved_type = "string";
             e.int_val = static_cast<int64_t>(PassMode::Borrow);
@@ -2554,6 +2661,7 @@ private:
     DiagList& diags_;
     std::unordered_map<std::string, const InterfaceDecl*> interfaces_;
     std::unordered_map<std::string, std::unordered_set<std::string>> impl_ifaces_;
+    std::unordered_map<std::string, bool> iface_send_ok_;
     std::unordered_map<std::string, const StructDecl*> structs_;
     std::unordered_map<std::string, const StructDecl*> generic_structs_;
     std::unordered_map<std::string, const EnumDecl*> enums_;

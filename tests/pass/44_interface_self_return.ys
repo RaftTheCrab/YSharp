@@ -1,0 +1,39 @@
+// expect_exit: 42
+interface Builder {
+    int value(self);
+    Self with(mut self, int v);
+}
+
+copy struct Acc {
+    int n;
+}
+
+impl Builder for Acc {
+    int value() {
+        return self.n;
+    }
+    Acc with(mut self, int v) {
+        self.n = self.n + v;
+        return self;
+    }
+}
+
+int main() {
+    Acc a = { n: 1 };
+    Builder b = a;
+    Builder c = b.with(2);
+    if b.value() != 3 {
+        return 1;
+    }
+    if c.value() != 3 {
+        return 2;
+    }
+    Builder d = c.with(4);
+    if d.value() != 7 {
+        return 3;
+    }
+    if c.value() != 7 {
+        return 4;
+    }
+    return 42;
+}

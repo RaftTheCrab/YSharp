@@ -1,0 +1,67 @@
+// expect_exit: 42
+interface Combiner {
+    int combine(Self other);
+    Self best(Self other);
+}
+
+copy struct Vec2 {
+    int x;
+    int y;
+}
+
+impl Combiner for Vec2 {
+    int combine(Vec2 other) {
+        return self.x + other.x + self.y + other.y;
+    }
+    Vec2 best(Vec2 other) {
+        if self.x + self.y >= other.x + other.y {
+            return self;
+        }
+        return other;
+    }
+}
+
+impl Combiner for int {
+    int combine(int other) {
+        return self + other;
+    }
+    int best(int other) {
+        if self >= other {
+            return self;
+        }
+        return other;
+    }
+}
+
+int combine2(Combiner a, Combiner b) {
+    return a.combine(b);
+}
+
+int main() {
+    int a = 19;
+    int b = 23;
+    Combiner ca = a;
+    Combiner cb = b;
+    if combine2(ca, cb) != 42 {
+        return 1;
+    }
+    Combiner big = ca.best(cb);
+    if big.combine(ca) != 42 {
+        return 2;
+    }
+    Vec2 v = { x: 1, y: 2 };
+    Vec2 w = { x: 3, y: 4 };
+    Combiner cv = v;
+    Combiner cw = w;
+    if combine2(cv, cw) != 10 {
+        return 3;
+    }
+    if cv.combine(w) != 10 {
+        return 4;
+    }
+    Combiner top = cv.best(cw);
+    if top.combine(cw) != 14 {
+        return 5;
+    }
+    return 42;
+}

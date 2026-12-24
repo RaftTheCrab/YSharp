@@ -1,0 +1,36 @@
+// expect_error: E0203
+interface I {
+    int v();
+}
+
+copy struct H {
+    I inner;
+}
+
+copy struct Direct {
+    I inner;
+}
+
+copy struct Indirect {
+    H h;
+}
+
+copy struct Opt {
+    I? maybe;
+}
+
+impl I for Direct {
+    int v() {
+        return 1;
+    }
+}
+
+impl I for Indirect {
+    int v() {
+        return 2;
+    }
+}
+
+int main() {
+    return 0;
+}

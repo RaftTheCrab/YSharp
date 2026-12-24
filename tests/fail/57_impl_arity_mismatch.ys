@@ -1,0 +1,19 @@
+// expect_error: E0203
+interface Shape {
+    int area();
+}
+
+copy struct Rect {
+    int w;
+    int h;
+}
+
+impl Shape for Rect {
+    int area(int extra) {
+        return self.w * self.h + extra;
+    }
+}
+
+int main() {
+    return 0;
+}

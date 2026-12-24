@@ -1,0 +1,29 @@
+// expect_error: E0302
+interface Counter {
+    int value();
+    void add(mut self, int delta);
+}
+
+copy struct Box {
+    int n;
+}
+
+impl Counter for Box {
+    int value() {
+        return self.n;
+    }
+    void add(mut self, int delta) {
+        self.n = self.n + delta;
+    }
+}
+
+Counter fresh() {
+    Box b = { n: 1 };
+    Counter c = b;
+    return c;
+}
+
+int main() {
+    fresh().add(1);
+    return 0;
+}

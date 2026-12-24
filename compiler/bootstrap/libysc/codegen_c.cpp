@@ -1,4 +1,5 @@
 #include "codegen_c.hpp"
+#include "codegen_internal.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -18,130 +19,6 @@ static std::string escape_line_path(const std::string& path) {
         else out += c;
     }
     return out;
-}
-
-static bool is_res(const std::string& t) {
-    return t.find('!') != std::string::npos;
-}
-
-static std::string res_ok(const std::string& t) {
-    return t.substr(0, t.find('!'));
-}
-
-static std::string res_err(const std::string& t) {
-    return t.substr(t.find('!') + 1);
-}
-
-static bool is_ptr_type(const std::string& t) {
-    return t.size() > 5 && t.compare(0, 4, "ptr<") == 0 && t.back() == '>';
-}
-
-static std::string ptr_inner(const std::string& t) {
-    return t.substr(4, t.size() - 5);
-}
-
-static bool is_list_type(const std::string& t) {
-    return t.size() > 6 && t.compare(0, 5, "List<") == 0 && t.back() == '>';
-}
-
-static std::string list_elem(const std::string& t) {
-    return t.substr(5, t.size() - 6);
-}
-
-static bool is_task_type(const std::string& t) {
-    return t.size() > 6 && t.compare(0, 5, "Task<") == 0 && t.back() == '>';
-}
-
-static std::string task_inner(const std::string& t) {
-    return t.substr(5, t.size() - 6);
-}
-
-static bool is_channel_type(const std::string& t) {
-    return t.size() > 9 && t.compare(0, 8, "Channel<") == 0 && t.back() == '>';
-}
-
-static std::string channel_inner(const std::string& t) {
-    return t.substr(8, t.size() - 9);
-}
-
-static bool is_pool_type(const std::string& t) {
-    return t.size() > 6 && t.compare(0, 5, "Pool<") == 0 && t.back() == '>';
-}
-
-static std::string pool_inner(const std::string& t) {
-    return t.substr(5, t.size() - 6);
-}
-
-static bool is_handle_type(const std::string& t) {
-    return t.size() > 8 && t.compare(0, 7, "Handle<") == 0 && t.back() == '>';
-}
-
-static std::string handle_inner(const std::string& t) {
-    return t.substr(7, t.size() - 8);
-}
-
-static bool is_map_type(const std::string& t) {
-    return t.size() > 6 && t.compare(0, 4, "Map<") == 0 && t.back() == '>';
-}
-
-static bool map_kv(const std::string& t, std::string& k, std::string& v) {
-    if (!is_map_type(t)) return false;
-    std::string inner = t.substr(4, t.size() - 5);
-    int depth = 0;
-    for (size_t i = 0; i < inner.size(); ++i) {
-        if (inner[i] == '<') ++depth;
-        else if (inner[i] == '>') --depth;
-        else if (inner[i] == ',' && depth == 0) {
-            k = inner.substr(0, i);
-            v = inner.substr(i + 1);
-            return true;
-        }
-    }
-    return false;
-}
-
-static std::string type_slug(const std::string& t) {
-    if (is_res(t)) return "res_" + type_slug(res_ok(t)) + "_" + type_slug(res_err(t));
-    if (!t.empty() && t.back() == '?') return "opt_" + type_slug(t.substr(0, t.size() - 1));
-    if (is_ptr_type(t)) return "ptr_" + type_slug(ptr_inner(t));
-    if (is_list_type(t)) return "List_" + type_slug(list_elem(t));
-    if (is_task_type(t)) return "Task_" + type_slug(task_inner(t));
-    if (is_channel_type(t)) return "Channel_" + type_slug(channel_inner(t));
-    if (is_pool_type(t)) return "Pool_" + type_slug(pool_inner(t));
-    if (is_handle_type(t)) return "Handle_" + type_slug(handle_inner(t));
-    if (is_map_type(t)) {
-        std::string k, v;
-        if (map_kv(t, k, v)) return "Map_" + type_slug(k) + "_" + type_slug(v);
-    }
-    return t;
-}
-
-static std::string map_type(const std::string& t) {
-    if (is_res(t)) return "ys_" + type_slug(t);
-    if (!t.empty() && t.back() == '?') return "ys_opt_" + type_slug(t.substr(0, t.size() - 1));
-    if (is_ptr_type(t)) return map_type(ptr_inner(t)) + "*";
-    if (is_list_type(t)) return "ys_list_t";
-    if (is_task_type(t)) return "ys_task_t";
-    if (is_channel_type(t)) return "ys_channel_t";
-    if (is_pool_type(t)) return "ys_pool_t";
-    if (is_handle_type(t)) return "ys_handle_t";
-    if (is_map_type(t)) return "ys_map_t";
-    if (t == "Arena") return "ys_arena_t";
-    if (t == "int" || t == "int32") return "int32_t";
-    if (t == "int8") return "int8_t";
-    if (t == "int16") return "int16_t";
-    if (t == "int64") return "int64_t";
-    if (t == "uint8") return "uint8_t";
-    if (t == "uint16") return "uint16_t";
-    if (t == "uint32") return "uint32_t";
-    if (t == "uint64") return "uint64_t";
-    if (t == "usize") return "size_t";
-    if (t == "float" || t == "float32") return "float";
-    if (t == "float64") return "double";
-    if (t == "string" || t == "str") return "ys_string";
-    if (t == "bool") return "bool";
-    if (t == "void") return "void";
-    return "ys_" + t;
 }
 
 static const char* checked_bin_helper(const std::string& op, const std::string& type) {
@@ -180,43 +57,6 @@ static bool is_droppable_type(const std::string& t) {
     return t == "Arena" || t == "string" || t == "str" ||
            is_list_type(t) || is_channel_type(t) || is_pool_type(t) || is_map_type(t);
 }
-
-struct DropVar {
-    std::string name;
-    std::string type;
-};
-
-// Tracks `mut` parameters, droppable locals for scope-exit cleanup,
-// and hoisted pre-statements (for `try`, `else |e|`, and `take` moves).
-struct EmitCtx {
-    std::unordered_set<std::string> mut_params;
-    const std::unordered_map<std::string, const EnumDecl*>* enums = nullptr;
-    int tmp_counter = 0;
-    std::string current_ret;
-    std::ostringstream* pre = nullptr;
-    int depth = 1;
-    std::vector<std::vector<DropVar>> drop_scopes;
-    std::vector<size_t> loop_scope_depths;
-    std::ostringstream* task_defs = nullptr;
-    const std::unordered_map<std::string, const FnDecl*>* fn_decls = nullptr;
-
-    bool has_drop_vars() const {
-        for (const auto& sc : drop_scopes) {
-            if (!sc.empty()) return true;
-        }
-        return false;
-    }
-
-    std::string find_drop_type(const std::string& name) const {
-        for (size_t i = drop_scopes.size(); i-- > 0;) {
-            const auto& sc = drop_scopes[i];
-            for (size_t j = sc.size(); j-- > 0;) {
-                if (sc[j].name == name) return sc[j].type;
-            }
-        }
-        return "";
-    }
-};
 
 static void emit_indent(std::ostringstream& out, int depth);
 static void emit_expr_raw(std::ostringstream& out, const Expr& e, EmitCtx& ctx);
@@ -284,12 +124,31 @@ static std::string escape_c_string(const std::string& raw) {
 }
 
 static void emit_expr(std::ostringstream& out, const Expr& e, EmitCtx& ctx) {
+    auto emit_iface_wrap = [&]() {
+        const auto& impls = iface_impls_of(ctx, e.wrap_iface_type);
+        std::string from = map_type(e.wrap_iface_from);
+        int tag = -1;
+        for (size_t i = 0; i < impls.size(); ++i) {
+            if (map_type(impls[i]) == from) { tag = static_cast<int>(i); break; }
+        }
+        if (tag < 0) {
+            emit_expr_raw(out, e, ctx);
+            return;
+        }
+        out << "(" << map_type(e.wrap_iface_type) << "){ ._tag = " << tag
+            << ", ._data._" << tag << " = ";
+        emit_expr_raw(out, e, ctx);
+        out << " }";
+    };
     if (!e.wrap_res_type.empty() && e.kind != Expr::Kind::Try) {
         out << "(" << map_type(e.wrap_res_type) << "){ .is_ok = true, .data.ok = ";
         if (!e.wrap_opt_type.empty()) {
             out << "(ys_opt_" << type_slug(e.wrap_opt_type) << "){ .has_value = true, .value = ";
-            emit_expr_raw(out, e, ctx);
+            if (!e.wrap_iface_type.empty()) emit_iface_wrap();
+            else emit_expr_raw(out, e, ctx);
             out << " }";
+        } else if (!e.wrap_iface_type.empty()) {
+            emit_iface_wrap();
         } else {
             emit_expr_raw(out, e, ctx);
         }
@@ -298,13 +157,18 @@ static void emit_expr(std::ostringstream& out, const Expr& e, EmitCtx& ctx) {
     }
     if (!e.wrap_opt_type.empty()) {
         out << "(ys_opt_" << type_slug(e.wrap_opt_type) << "){ .has_value = true, .value = ";
-        emit_expr_raw(out, e, ctx);
+        if (!e.wrap_iface_type.empty()) emit_iface_wrap();
+        else emit_expr_raw(out, e, ctx);
         out << " }";
         return;
     }
     if (!e.wrap_res_type.empty() && e.kind == Expr::Kind::Try && is_res(ctx.current_ret) &&
         res_ok(ctx.current_ret) != "void" && ctx.pre == nullptr) {
         emit_expr_raw(out, e, ctx);
+        return;
+    }
+    if (!e.wrap_iface_type.empty()) {
+        emit_iface_wrap();
         return;
     }
     emit_expr_raw(out, e, ctx);
@@ -1297,18 +1161,64 @@ std::string emit_c17(const Program& prog) {
         if (el != "void") opt_types.insert(el);
     }
 
+    std::unordered_map<std::string, const EnumDecl*> enum_map;
+    for (const auto& ed : prog.enums) {
+        enum_map[ed.name] = &ed;
+    }
+    std::unordered_map<std::string, const StructDecl*> struct_map;
     for (const auto& sd : prog.structs) {
         if (!sd.type_params.empty()) continue;
+        struct_map[sd.name] = &sd;
+    }
+    auto is_iface_ref = [&](const std::string& t) -> bool {
+        std::string resolved = t;
+        size_t dot = t.find('.');
+        if (dot != std::string::npos) {
+            for (const auto& ex : prog.mod_exports) {
+                if (ex.alias == t.substr(0, dot) && ex.name == t.substr(dot + 1)) {
+                    resolved = ex.prefixed_name;
+                    break;
+                }
+            }
+        }
+        for (const auto& id : prog.interfaces) {
+            if (id.name == t || id.name == resolved) return true;
+        }
+        return false;
+    };
+    auto has_iface_member = [&](auto&& self, const std::string& t,
+                                std::unordered_set<std::string>& seen) -> bool {
+        if (is_iface_ref(t)) return true;
+        if (!seen.insert(t).second) return false;
+        auto sit = struct_map.find(t);
+        if (sit != struct_map.end()) {
+            for (const auto& f : sit->second->fields) {
+                if (self(self, f.type, seen)) return true;
+            }
+            return false;
+        }
+        auto eit = enum_map.find(t);
+        if (eit != enum_map.end()) {
+            for (const auto& v : eit->second->variants) {
+                for (const auto& pt : v.payload_types) {
+                    if (self(self, pt, seen)) return true;
+                }
+            }
+        }
+        return false;
+    };
+    auto has_iface_field = [&](const std::string& name) {
+        std::unordered_set<std::string> seen;
+        return has_iface_member(has_iface_member, name, seen);
+    };
+    auto emit_struct = [&](const StructDecl& sd) {
         out << "typedef struct ys_" << sd.name << " {\n";
         for (const auto& f : sd.fields) {
             out << "    " << map_type(f.type) << " " << f.name << ";\n";
         }
         out << "} ys_" << sd.name << ";\n\n";
-    }
-
-    std::unordered_map<std::string, const EnumDecl*> enum_map;
-    for (const auto& ed : prog.enums) {
-        enum_map[ed.name] = &ed;
+    };
+    auto emit_enum = [&](const EnumDecl& ed) {
         out << "typedef enum {\n";
         for (size_t i = 0; i < ed.variants.size(); ++i) {
             out << "    ys_" << ed.name << "_" << ed.variants[i].name << " = " << i << ",\n";
@@ -1334,6 +1244,28 @@ std::string emit_c17(const Program& prog) {
             out << "    } data;\n";
         }
         out << "} ys_" << ed.name << ";\n\n";
+    };
+
+    for (const auto& sd : prog.structs) {
+        if (!sd.type_params.empty()) continue;
+        if (has_iface_field(sd.name)) continue;
+        emit_struct(sd);
+    }
+    for (const auto& ed : prog.enums) {
+        if (has_iface_field(ed.name)) continue;
+        emit_enum(ed);
+    }
+
+    emit_iface_typedefs(out, prog);
+
+    for (const auto& sd : prog.structs) {
+        if (!sd.type_params.empty()) continue;
+        if (!has_iface_field(sd.name)) continue;
+        emit_struct(sd);
+    }
+    for (const auto& ed : prog.enums) {
+        if (!has_iface_field(ed.name)) continue;
+        emit_enum(ed);
     }
 
     for (const auto& t : opt_types) {
@@ -1431,6 +1363,7 @@ std::string emit_c17(const Program& prog) {
             out << "{ \"" << escape_c_string(g.init->raw_lit) << "\", " << g.init->raw_lit.size() << ", 0 }";
         } else {
             EmitCtx gctx;
+            gctx.prog = &prog;
             gctx.enums = &enum_map;
             emit_expr(out, *g.init, gctx);
         }
@@ -1452,6 +1385,8 @@ std::string emit_c17(const Program& prog) {
     }
     if (!prog.impls.empty() || !prog.functions.empty()) out << "\n";
 
+    emit_iface_dispatch(out, prog);
+
     std::unordered_map<std::string, const FnDecl*> fn_map;
     for (const auto& fn : prog.functions) {
         if (!fn.type_params.empty()) continue;
@@ -1462,6 +1397,7 @@ std::string emit_c17(const Program& prog) {
     for (const auto& imp : prog.impls) {
         for (const auto& m : imp.methods) {
             EmitCtx ctx;
+            ctx.prog = &prog;
             ctx.enums = &enum_map;
             ctx.current_ret = m.return_type;
             ctx.task_defs = &task_defs;
@@ -1485,6 +1421,7 @@ std::string emit_c17(const Program& prog) {
     for (const auto& fn : prog.functions) {
         if (!fn.type_params.empty()) continue;
         EmitCtx ctx;
+        ctx.prog = &prog;
         ctx.enums = &enum_map;
         ctx.current_ret = fn.return_type;
         ctx.task_defs = &task_defs;

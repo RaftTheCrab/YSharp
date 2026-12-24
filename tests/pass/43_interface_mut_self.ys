@@ -1,0 +1,76 @@
+// expect_exit: 42
+interface Counter {
+    int value();
+    void add(mut self, int delta);
+    void reset(mut self);
+}
+
+copy struct Box {
+    int n;
+}
+
+impl Counter for Box {
+    int value() {
+        return self.n;
+    }
+    void add(mut self, int delta) {
+        self.n = self.n + delta;
+    }
+    void reset(mut self) {
+        self.n = 0;
+    }
+}
+
+copy struct Offset {
+    int base;
+}
+
+impl Counter for Offset {
+    int value() {
+        return self.base * 2;
+    }
+    void add(mut self, int delta) {
+        self.base = self.base + delta;
+    }
+    void reset(mut self) {
+        self.base = 0;
+    }
+}
+
+int bump(Counter c) {
+    c.add(1);
+    return c.value();
+}
+
+int main() {
+    Box b = { n: 10 };
+    Counter c = b;
+    c.add(5);
+    if c.value() != 15 {
+        return 1;
+    }
+    Offset o = { base: 3 };
+    Counter d = o;
+    d.add(4);
+    if d.value() != 14 {
+        return 2;
+    }
+    if c.value() != 15 {
+        return 3;
+    }
+    c.reset();
+    if c.value() != 0 {
+        return 4;
+    }
+    d.reset();
+    if d.value() != 0 {
+        return 5;
+    }
+    if bump(c) != 1 {
+        return 6;
+    }
+    if c.value() != 0 {
+        return 7;
+    }
+    return 42;
+}

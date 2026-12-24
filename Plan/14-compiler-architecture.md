@@ -89,9 +89,9 @@ Every test file carries header comments specifying expected behavior:
 
 ## 6. Current bootstrap layout (`compiler/bootstrap/`)
 The planned layout in section 1 is the long-term target. Today, the working bootstrap compiler lives in:
-- `compiler/bootstrap/libysc/`: `ast.hpp`, `diag.{hpp,cpp}`, `lexer.{hpp,cpp}`, `parser.{hpp,cpp}`, `c_interop.{hpp,cpp}`, `generics.{hpp,cpp}`, `sema.{hpp,cpp}`, `codegen_c.{hpp,cpp}`.
+- `compiler/bootstrap/libysc/`: `ast.hpp`, `diag.{hpp,cpp}`, `lexer.{hpp,cpp}`, `parser.{hpp,cpp}`, `c_interop.{hpp,cpp}`, `generics.{hpp,cpp}`, `sema.hpp`, `sema_types.hpp` (shared type-string helpers), `sema.cpp`, `codegen_internal.hpp` (shared codegen context), `codegen_types.cpp` (type helpers), `codegen_iface.cpp` (interface typedefs and dynamic dispatch), `codegen_c.{hpp,cpp}` (core C17 emitter).
 - `compiler/bootstrap/cli/main.cpp`: CLI accepting `ysc <input.ys> [-o <out.c>] [--json] [-h|--help]`.
 - `runtime/include/ys_runtime.h`: C17 runtime (`ys_panic`, `ys_bounds_check`, checked `i32`/`i64` ops, `<math.h>`, `ys_string`, `ys_arena_t`, `ys_list_t`).
-- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (39 pass + 54 fail = 93 passing tests).
+- `scripts/build.bat` (builds `build/ysc.exe`, `/std:c++20 /W4`) and `scripts/test.py` (45 pass + 61 fail = 106 passing tests).
 - **Emitted error codes:** `E0101`–`E0104`, `E0106`–`E0107`, `E0201`–`E0204`, `E0301`–`E0308`, `E0401`–`E0402`, `E0501`–`E0502`, `E0601`–`E0603`.
 - **Note:** `errors/catalog.toml`, `tools/ysfmt.py`, `tools/yslsp.py` (Stages 1–5), `tools/ysharp.py`, `Task<T>`, `Channel<T>`, generic `interface` constraints, and optional `cl /EP` C header preprocessing are all in place. Separate `safety.cpp` / `ir.cpp` passes remain a future refactor.

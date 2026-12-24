@@ -1,0 +1,40 @@
+pub void write_text(string s) {
+    print(s);
+}
+
+pub void write_line(string s) {
+    println(s);
+}
+
+pub void write_int(int v) {
+    print(v);
+}
+
+pub void write_float(float v) {
+    print(v);
+}
+
+pub void write_bool(bool v) {
+    print(v);
+}
+
+pub void write_line_int(int v) {
+    println(v);
+}
+
+pub void write_line_float(float v) {
+    println(v);
+}
+
+pub void write_line_bool(bool v) {
+    println(v);
+}
+
+pub void write_error(string s) {
+    eprint(s);
+}
+
+pub void write_error_line(string s) {
+    eprint(s);
+    eprint("\n");
+}

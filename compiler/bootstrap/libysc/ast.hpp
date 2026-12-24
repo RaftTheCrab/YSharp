@@ -65,6 +65,8 @@ struct Expr {
     std::string err_binding;    // non-empty for `res else |e| fallback`
     std::string wrap_opt_type;  // non-empty when sema wraps a T expr into T?
     std::string wrap_res_type;  // non-empty when sema wraps a T expr into T!E (stores full "T!E")
+    std::string wrap_iface_type; // non-empty when sema wraps a concrete T expr into interface I
+    std::string wrap_iface_from; // concrete source type of an interface value conversion
     std::string op;
     std::unique_ptr<Expr> lhs;
     std::unique_ptr<Expr> rhs;
@@ -142,6 +144,7 @@ struct Param {
 };
 
 struct InterfaceMethod {
+    PassMode self_mode = PassMode::Borrow;
     std::string return_type;
     std::string name;
     std::vector<Param> params;

@@ -1,0 +1,136 @@
+// expect_exit: 42
+interface Shape {
+    float area();
+    void scale(mut self, float f);
+}
+
+copy struct Holder {
+    Shape s;
+    int id;
+}
+
+copy enum Item {
+    Empty,
+    One(Shape),
+    Boxed(Holder),
+}
+
+copy struct Pair<T> {
+    T first;
+    T second;
+}
+
+copy struct Circle {
+    float r;
+}
+
+copy struct Rect {
+    float w;
+    float h;
+}
+
+impl Shape for Circle {
+    float area() {
+        return 3.0 * self.r * self.r;
+    }
+    void scale(mut self, float f) {
+        self.r = self.r * f;
+    }
+}
+
+impl Shape for Rect {
+    float area() {
+        return self.w * self.h;
+    }
+    void scale(mut self, float f) {
+        self.w = self.w * f;
+        self.h = self.h * f;
+    }
+}
+
+float measure(Holder h) {
+    return h.s.area();
+}
+
+float payload_area(Item it) {
+    match it {
+        One(s) => return s.area();
+        Empty => return 0.0;
+        Boxed(hh) => return hh.s.area();
+    }
+    return 0.0;
+}
+
+int boxed_id(Item it) {
+    match it {
+        One(s) => return -1;
+        Empty => return -2;
+        Boxed(hh) => return hh.id;
+    }
+    return -3;
+}
+
+int main() {
+    Circle c = { r: 2.0 };
+    Holder h = { s: c, id: 7 };
+    if h.s.area() != 12.0 {
+        return 1;
+    }
+    h.s.scale(2.0);
+    if h.s.area() != 48.0 {
+        return 2;
+    }
+    if measure(h) != 48.0 {
+        return 3;
+    }
+    if h.id != 7 {
+        return 4;
+    }
+    Rect r = { w: 3.0, h: 4.0 };
+    h.s = r;
+    if h.s.area() != 12.0 {
+        return 5;
+    }
+    h.s.scale(2.0);
+    if h.s.area() != 48.0 {
+        return 6;
+    }
+
+    Item it = Item.One(c);
+    if payload_area(it) != 12.0 {
+        return 7;
+    }
+    Item it2 = Item.Boxed(h);
+    if payload_area(it2) != 48.0 {
+        return 8;
+    }
+    if boxed_id(it2) != 7 {
+        return 9;
+    }
+    Item it3 = Item.Empty;
+    if payload_area(it3) != 0.0 {
+        return 10;
+    }
+    if boxed_id(it3) != -2 {
+        return 11;
+    }
+
+    Pair<Shape> pp = { first: c, second: r };
+    if pp.first.area() != 12.0 {
+        return 12;
+    }
+    if pp.first.area() != 12.0 {
+        return 12;
+    }
+    if pp.second.area() != 12.0 {
+        return 13;
+    }
+    pp.first.scale(3.0);
+    if pp.first.area() != 108.0 {
+        return 14;
+    }
+    if pp.second.area() != 12.0 {
+        return 15;
+    }
+    return 42;
+}
