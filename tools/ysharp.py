@@ -4,10 +4,24 @@
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from pathlib import Path
+
+from build_cache import (
+    BuildCache,
+    combined_hash,
+    discover_module_graph,
+    load_config,
+    run_atomic,
+    sha256_file,
+    target_triple,
+    unit_filename,
+)
+from ysdoc import collect_docs, render_html, render_json, run_doc_tests
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -23,16 +37,26 @@ def ensure_ysc() -> bool:
     return True
 
 
-def compile_c(src_ys: Path, out_c: Path, out_exe: Path) -> int:
+def compile_c(
+    src_ys: Path,
+    out_c: Path,
+    out_exe: Path,
+    *,
+    release: bool = False,
+    out_obj: Path | None = None,
+    quiet: bool = False,
+) -> int:
     inc_rt = ROOT / "runtime" / "include"
     inc_src = src_ys.resolve().parent
-    out_obj = out_exe.with_suffix(".obj")
-    cmd = (
-        f'call "{VCVARS}" >nul && '
-        f'cl /nologo /std:c17 /W4 /I "{inc_rt}" /I "{inc_src}" '
-        f'"{out_c}" /Fo:"{out_obj}" /Fe:"{out_exe}"'
+    obj_path = out_obj if out_obj is not None else out_exe.with_suffix(".obj")
+    opt_flags = "/O2" if release else "/Od"
+    cl_cmd = (
+        f'cl /nologo /std:c17 /W4 {opt_flags} /I "{inc_rt}" /I "{inc_src}" '
+        f'"{out_c}" /Fo:"{obj_path}" /Fe:"{out_exe}"'
     )
-    return subprocess.run(cmd, shell=True, cwd=ROOT).returncode
+    if shutil.which("cl") is None and Path(VCVARS).exists():
+        cl_cmd = f'call "{VCVARS}" >nul && {cl_cmd}'
+    return subprocess.run(cl_cmd, shell=True, cwd=ROOT, capture_output=quiet, text=quiet).returncode
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -46,17 +70,199 @@ def cmd_check(args: argparse.Namespace) -> int:
     return subprocess.run(cmd, cwd=ROOT).returncode
 
 
+def build_with_cache(
+    src: Path,
+    out_exe: Path,
+    *,
+    emit_c: Path | None = None,
+    release: bool = False,
+    json_out: bool = False,
+) -> int:
+    src = src.resolve()
+    out_exe = out_exe.resolve()
+    profile = "release" if release else "debug"
+    cfg = load_config(ROOT)
+    cache = BuildCache(ROOT)
+    ysc_ver = sha256_file(YSC)
+    triple = target_triple()
+    rt_hash = sha256_file(ROOT / "runtime" / "include" / "ys_runtime.h")
+
+    reused: list[str] = []
+    rebuilt: list[str] = []
+    failed_unit: str | None = None
+
+    def emit_status(tag: str, unit_id: str) -> None:
+        if not json_out:
+            print(f"[{tag}] {unit_id}")
+
+    def finish(rc: int, gc_stats: dict | None = None) -> int:
+        if json_out:
+            print(
+                json.dumps(
+                    {
+                        "ok": rc == 0,
+                        "profile": profile,
+                        "reused_units": reused,
+                        "rebuilt_units": rebuilt,
+                        "failed_unit": failed_unit,
+                        "output": str(out_exe) if rc == 0 else None,
+                        "gc": gc_stats,
+                    },
+                    indent=2,
+                )
+            )
+        return rc
+
+    if not src.exists():
+        failed_unit = f"source:{src}"
+        emit_status("FAILED", failed_unit)
+        return finish(1)
+
+    graph = discover_module_graph(src, ROOT)
+    nodes_by_path = {n.path: n for n in graph}
+    entry_node = nodes_by_path[src]
+
+    # 1. Per-module check units (interface-only invalidation for dependents).
+    for node in graph:
+        if node.path == src:
+            continue
+        unit_id = f"check:{node.rel_key}"
+        dep_pub_hashes = [
+            f"{nodes_by_path[d].rel_key}:{nodes_by_path[d].pub_hash}"
+            for d in node.ys_deps
+            if d in nodes_by_path
+        ]
+        c_hashes = [f"{c.name}:{sha256_file(c)}" for c in node.c_deps]
+        key = combined_hash(
+            [unit_id, node.source_hash, *dep_pub_hashes, *c_hashes, ysc_ver, triple, profile]
+        )
+        stamp_path = cache.cache_dir / unit_filename(unit_id, ".stamp")
+        if cache.is_up_to_date(unit_id, key):
+            reused.append(unit_id)
+            emit_status("UP-TO-DATE", unit_id)
+            continue
+
+        def _check_mod(tmp: Path, mod_path: Path = node.path, ukey: str = key) -> int:
+            tmp_c = tmp.with_suffix(".check.c")
+            r = subprocess.run(
+                [str(YSC), str(mod_path), "-o", str(tmp_c)],
+                cwd=ROOT,
+                capture_output=json_out,
+                text=True,
+            )
+            if tmp_c.exists():
+                tmp_c.unlink()
+            if r.returncode == 0:
+                tmp.write_text(ukey + "\n", encoding="utf-8")
+            return r.returncode
+
+        rc = run_atomic(stamp_path, _check_mod)
+        if rc != 0:
+            failed_unit = unit_id
+            cache.set_build_failed(True)
+            cache.save()
+            emit_status("FAILED", unit_id)
+            return finish(rc)
+        cache.mark_built(unit_id, key, node.path, [stamp_path], ysc_ver)
+        rebuilt.append(unit_id)
+        emit_status("BUILT", unit_id)
+
+    # 2. Entry codegen_c unit (depends on all transitive module sources so emitted C is sound).
+    codegen_id = f"codegen_c:{entry_node.rel_key}"
+    all_src_hashes = [f"{n.rel_key}:{n.source_hash}" for n in graph]
+    all_c_hashes = [
+        f"{c.as_posix()}:{sha256_file(c)}"
+        for n in graph
+        for c in n.c_deps
+    ]
+    codegen_key = combined_hash(
+        [codegen_id, *all_src_hashes, *all_c_hashes, ysc_ver, triple, profile]
+    )
+    cached_c = cache.cache_dir / unit_filename(codegen_id, ".c")
+    if cache.is_up_to_date(codegen_id, codegen_key):
+        reused.append(codegen_id)
+        emit_status("UP-TO-DATE", codegen_id)
+    else:
+        def _run_ysc(tmp: Path) -> int:
+            return subprocess.run(
+                [str(YSC), str(src), "-o", str(tmp)],
+                cwd=ROOT,
+                capture_output=json_out,
+                text=True,
+            ).returncode
+
+        rc = run_atomic(cached_c, _run_ysc)
+        if rc != 0:
+            failed_unit = codegen_id
+            cache.set_build_failed(True)
+            cache.save()
+            emit_status("FAILED", codegen_id)
+            return finish(rc)
+        cache.mark_built(codegen_id, codegen_key, src, [cached_c], ysc_ver)
+        rebuilt.append(codegen_id)
+        emit_status("BUILT", codegen_id)
+
+    if emit_c is not None:
+        emit_c.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(cached_c, emit_c)
+
+    # 3. Native compile + link unit.
+    compile_id = f"compile_c:{entry_node.rel_key}"
+    c_hash = sha256_file(cached_c)
+    compile_key = combined_hash(
+        [compile_id, c_hash, rt_hash, *all_c_hashes, ysc_ver, triple, profile]
+    )
+    cached_obj = cache.cache_dir / unit_filename(compile_id, ".obj")
+    cached_exe = cache.cache_dir / unit_filename(compile_id, ".exe")
+    if cache.is_up_to_date(compile_id, compile_key):
+        reused.append(compile_id)
+        emit_status("UP-TO-DATE", compile_id)
+    else:
+        def _run_cl(tmp_exe: Path) -> int:
+            return compile_c(
+                src, cached_c, tmp_exe, release=release, out_obj=cached_obj, quiet=json_out
+            )
+
+        rc = run_atomic(cached_exe, _run_cl)
+        if rc != 0:
+            failed_unit = compile_id
+            cache.set_build_failed(True)
+            cache.save()
+            emit_status("FAILED", compile_id)
+            return finish(rc)
+        cache.mark_built(compile_id, compile_key, src, [cached_obj, cached_exe], ysc_ver)
+        rebuilt.append(compile_id)
+        emit_status("BUILT", compile_id)
+
+    out_exe.parent.mkdir(parents=True, exist_ok=True)
+    if cached_exe.resolve() != out_exe.resolve():
+        shutil.copy2(cached_exe, out_exe)
+
+    cache.set_build_failed(False)
+    gc_stats = cache.auto_gc(ysc_ver, cfg)
+    return finish(0, gc_stats=gc_stats)
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     if not ensure_ysc():
         return 1
     BUILD.mkdir(exist_ok=True)
     src = Path(args.file)
-    out_c = Path(args.emit_c) if args.emit_c else (BUILD / f"{src.stem}.c")
+    out_c = Path(args.emit_c) if args.emit_c else None
     out_exe = Path(args.output) if args.output else (BUILD / f"{src.stem}.exe")
-    r = subprocess.run([str(YSC), str(src), "-o", str(out_c)], cwd=ROOT)
-    if r.returncode != 0:
-        return r.returncode
-    return compile_c(src, out_c, out_exe)
+    if args.no_cache:
+        emit_path = out_c if out_c is not None else (BUILD / f"{src.stem}.c")
+        r = subprocess.run([str(YSC), str(src), "-o", str(emit_path)], cwd=ROOT)
+        if r.returncode != 0:
+            return r.returncode
+        return compile_c(src, emit_path, out_exe, release=args.release)
+    return build_with_cache(
+        src,
+        out_exe,
+        emit_c=out_c,
+        release=args.release,
+        json_out=args.json,
+    )
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -64,14 +270,28 @@ def cmd_run(args: argparse.Namespace) -> int:
         return 1
     BUILD.mkdir(exist_ok=True)
     src = Path(args.file)
-    out_c = BUILD / f"{src.stem}.run.c"
     out_exe = BUILD / f"{src.stem}.run.exe"
-    r = subprocess.run([str(YSC), str(src), "-o", str(out_c)], cwd=ROOT)
-    if r.returncode != 0:
-        return r.returncode
-    if compile_c(src, out_c, out_exe) != 0:
-        return 1
+    rc = build_with_cache(src, out_exe, release=args.release)
+    if rc != 0:
+        return rc
     return subprocess.run([str(out_exe)], cwd=ROOT).returncode
+
+
+def cmd_cache(args: argparse.Namespace) -> int:
+    cache = BuildCache(ROOT)
+    if args.action == "status":
+        st = cache.status()
+        if args.json:
+            print(json.dumps(st, indent=2))
+        else:
+            mb = st["total_bytes"] / (1024 * 1024)
+            print(f"Cache dir: {st['cache_dir']}")
+            print(f"Units: {st['unit_count']} ({mb:.2f} MB)")
+            print(f"Last build failed: {st['last_build_failed']}")
+        return 0
+    freed = cache.clean()
+    print(f"Cleaned cache ({freed / (1024 * 1024):.2f} MB freed).")
+    return 0
 
 
 def cmd_format(args: argparse.Namespace) -> int:
@@ -134,12 +354,15 @@ def cmd_ai_guide(args: argparse.Namespace) -> int:
         "## Commands",
         "- Build compiler: `scripts\\build.bat` -> `build\\ysc.exe`",
         "- Check file: `python tools\\ysharp.py check <file.ys> --json`",
-        "- Build & run: `python tools\\ysharp.py run <file.ys>`",
+        "- Build & run: `python tools\\ysharp.py build|run <file.ys> [--release] [--json]`",
+        "- Cache: `python tools\\ysharp.py cache status|clean [--json]`",
+        "- Docs & doc-tests: `python tools\\ysharp.py doc <file.ys|dir> [-o out.html] [--json] [--test]`",
         "- Format: `python tools\\ysharp.py format [--check] <file.ys|dir>`",
         "- Inspect API: `python tools\\ysharp.py inspect <file.ys|dir> [--pub-only] [--json]`",
         "- Explain error: `python tools\\ysharp.py explain <E####>`",
+        "- Verify catalog: `python tools\\ysharp.py catalog-check --verify-examples`",
         "- LSP server: `python tools\\ysharp.py lsp`",
-        "- Test suite: `python scripts\\test.py`",
+        "- Test suite: `python scripts\\test.py` (or `python tools\\ysharp.py test --doc [path]`)",
         "",
         "## Core Syntax Reminders",
         "- Braces required on `if`/`else`/`while`/`for`/`match`; no semicolons omitted.",
@@ -166,7 +389,36 @@ def cmd_ai_guide(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_test(_: argparse.Namespace) -> int:
+def cmd_doc(args: argparse.Namespace) -> int:
+    target = Path(args.path)
+    items = collect_docs(target, ROOT)
+    if args.test:
+        if not ensure_ysc():
+            return 1
+        passed, failed = run_doc_tests(items, YSC, ROOT)
+        print(f"\n{passed} doc test(s) passed, {failed} failed")
+        return 0 if failed == 0 else 1
+    if args.json:
+        text = render_json(items)
+    else:
+        text = render_html(items, title=f"Y# Docs: {args.path}")
+    if args.output:
+        Path(args.output).write_text(text, encoding="utf-8", newline="\n")
+        print(f"wrote {args.output}")
+    else:
+        print(text, end="")
+    return 0
+
+
+def cmd_test(args: argparse.Namespace) -> int:
+    if args.doc:
+        if not ensure_ysc():
+            return 1
+        target = Path(args.doc_path)
+        items = collect_docs(target, ROOT)
+        passed, failed = run_doc_tests(items, YSC, ROOT)
+        print(f"\n{passed} doc test(s) passed, {failed} failed")
+        return 0 if failed == 0 else 1
     return subprocess.run([sys.executable, str(ROOT / "scripts" / "test.py")], cwd=ROOT).returncode
 
 
@@ -183,10 +435,33 @@ def cmd_explain(args: argparse.Namespace) -> int:
     print(f"Category: {entry['category']}")
     print(f"\n{entry['message']}")
     print(f"\nFix: {entry['fix']}")
+    if "bad" in entry:
+        print(f"\nBad:\n{entry['bad'].rstrip()}")
+    if "good" in entry:
+        print(f"\nGood:\n{entry['good'].rstrip()}")
     return 0
 
 
-def cmd_catalog_check(_: argparse.Namespace) -> int:
+def _check_catalog_snippet(path: Path) -> tuple[int, list[str]]:
+    out_c = BUILD / f"_cat_{path.stem}.c"
+    r = subprocess.run(
+        [str(YSC), str(path), "-o", str(out_c), "--json"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    )
+    if out_c.exists():
+        out_c.unlink()
+    codes: list[str] = []
+    if r.stdout.strip():
+        try:
+            codes = [d.get("code", "") for d in json.loads(r.stdout).get("diagnostics", [])]
+        except json.JSONDecodeError:
+            pass
+    return r.returncode, codes
+
+
+def cmd_catalog_check(args: argparse.Namespace) -> int:
     data = tomllib.loads(CATALOG.read_text(encoding="utf-8"))
     catalog_codes = set(data.keys())
     emitted_codes: set[str] = set()
@@ -201,6 +476,46 @@ def cmd_catalog_check(_: argparse.Namespace) -> int:
         return 1
     if extra:
         print(f"Unused catalog entries: {', '.join(extra)}")
+
+    if args.verify_examples:
+        if not ensure_ysc():
+            return 1
+        BUILD.mkdir(exist_ok=True)
+        failures: list[str] = []
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            for code in sorted(catalog_codes):
+                entry = data[code]
+                if "bad_file" in entry:
+                    bad_path = ROOT / entry["bad_file"]
+                elif "bad" in entry:
+                    bad_path = tmp / f"{code}_bad.ys"
+                    bad_path.write_text(entry["bad"], encoding="utf-8")
+                else:
+                    failures.append(f"{code}: missing bad/bad_file example")
+                    continue
+                rc, got = _check_catalog_snippet(bad_path)
+                if rc == 0 or code not in got:
+                    failures.append(f"{code}: bad example expected {code}, got rc={rc} codes={got}")
+
+                if "good_file" in entry:
+                    good_path = ROOT / entry["good_file"]
+                elif "good" in entry:
+                    good_path = tmp / f"{code}_good.ys"
+                    good_path.write_text(entry["good"], encoding="utf-8")
+                else:
+                    failures.append(f"{code}: missing good/good_file example")
+                    continue
+                rc, got = _check_catalog_snippet(good_path)
+                if rc != 0:
+                    failures.append(f"{code}: good example failed with rc={rc} codes={got}")
+        if failures:
+            for msg in failures:
+                print(f"[FAIL] {msg}", file=sys.stderr)
+            return 1
+        print(f"Catalog OK: {len(emitted_codes)} emitted error codes documented and verified.")
+        return 0
+
     print(f"Catalog OK: {len(emitted_codes)} emitted error codes documented.")
     return 0
 
@@ -214,22 +529,31 @@ def main() -> int:
     p_check.add_argument("--json", action="store_true")
     p_check.set_defaults(func=cmd_check)
 
-    p_build = sub.add_parser("build", help="Compile a .ys file to a native executable")
+    p_build = sub.add_parser("build", help="Compile a .ys file to a native executable (incremental cache)")
     p_build.add_argument("file")
     p_build.add_argument("-o", "--output")
     p_build.add_argument("--emit-c")
+    p_build.add_argument("--release", action="store_true", help="Compile with /O2 instead of /Od")
+    p_build.add_argument("--json", action="store_true", help="Emit JSON build unit summary")
+    p_build.add_argument("--no-cache", action="store_true", help="Bypass .ysharp/cache/")
     p_build.set_defaults(func=cmd_build)
 
-    p_run = sub.add_parser("run", help="Compile and run a .ys file")
+    p_run = sub.add_parser("run", help="Compile and run a .ys file (incremental cache)")
     p_run.add_argument("file")
+    p_run.add_argument("--release", action="store_true", help="Compile with /O2 instead of /Od")
     p_run.set_defaults(func=cmd_run)
+
+    p_cache = sub.add_parser("cache", help="Inspect or clean .ysharp/cache/")
+    p_cache.add_argument("action", choices=["status", "clean"])
+    p_cache.add_argument("--json", action="store_true")
+    p_cache.set_defaults(func=cmd_cache)
 
     p_fmt = sub.add_parser("format", help="Format .ys files (4-space indent, --check for CI)")
     p_fmt.add_argument("--check", action="store_true")
     p_fmt.add_argument("paths", nargs="+")
     p_fmt.set_defaults(func=cmd_format)
 
-    p_lsp = sub.add_parser("lsp", help="Run the minimal Y# stdio LSP server (diagnostics)")
+    p_lsp = sub.add_parser("lsp", help="Run the Y# stdio LSP server (Stages 1-5)")
     p_lsp.set_defaults(func=cmd_lsp)
 
     p_insp = sub.add_parser("inspect", help="List top-level declarations in a .ys file or directory")
@@ -242,7 +566,16 @@ def main() -> int:
     p_guide.add_argument("-o", "--output")
     p_guide.set_defaults(func=cmd_ai_guide)
 
-    p_test = sub.add_parser("test", help="Run the full Y# pass/fail test suite")
+    p_doc = sub.add_parser("doc", help="Extract /// doc comments as HTML/JSON or run doc tests")
+    p_doc.add_argument("path")
+    p_doc.add_argument("-o", "--output")
+    p_doc.add_argument("--json", action="store_true")
+    p_doc.add_argument("--test", action="store_true", help="Compile fenced code blocks in /// doc comments")
+    p_doc.set_defaults(func=cmd_doc)
+
+    p_test = sub.add_parser("test", help="Run the full Y# pass/fail test suite (or --doc)")
+    p_test.add_argument("--doc", action="store_true", help="Run fenced code blocks in /// doc comments")
+    p_test.add_argument("doc_path", nargs="?", default="stdlib")
     p_test.set_defaults(func=cmd_test)
 
     p_explain = sub.add_parser("explain", help="Explain a Y# error code (e.g. E0301)")
@@ -250,6 +583,7 @@ def main() -> int:
     p_explain.set_defaults(func=cmd_explain)
 
     p_cat = sub.add_parser("catalog-check", help="Verify all emitted error codes are in errors/catalog.toml")
+    p_cat.add_argument("--verify-examples", action="store_true", help="Compile all catalog bad/good examples with ysc")
     p_cat.set_defaults(func=cmd_catalog_check)
 
     args = parser.parse_args()

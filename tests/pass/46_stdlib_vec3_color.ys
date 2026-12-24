@@ -1,0 +1,76 @@
+// expect_exit: 42
+import core.vec3 as v3;
+import core.color as col;
+
+int main() {
+    v3.Vec3 a = v3.vec3_new(1.0, 2.0, 3.0);
+    v3.Vec3 b = v3.vec3_new(4.0, -5.0, 6.0);
+
+    v3.Vec3 sum = v3.vec3_add(a, b);
+    if sum.x != 5.0 || sum.y != -3.0 || sum.z != 9.0 {
+        return 1;
+    }
+
+    v3.Vec3 diff = v3.vec3_sub(sum, b);
+    if diff.x != 1.0 || diff.y != 2.0 || diff.z != 3.0 {
+        return 2;
+    }
+
+    v3.Vec3 scaled = v3.vec3_scale(a, 2.0);
+    if scaled.x != 2.0 || scaled.y != 4.0 || scaled.z != 6.0 {
+        return 3;
+    }
+
+    v3.Vec3 neg = v3.vec3_neg(a);
+    if neg.x != -1.0 || neg.y != -2.0 || neg.z != -3.0 {
+        return 4;
+    }
+
+    if v3.vec3_dot(a, b) != 12.0 {
+        return 5;
+    }
+
+    v3.Vec3 ex = v3.vec3_new(1.0, 0.0, 0.0);
+    v3.Vec3 ey = v3.vec3_new(0.0, 1.0, 0.0);
+    v3.Vec3 ez = v3.vec3_cross(ex, ey);
+    if ez.x != 0.0 || ez.y != 0.0 || ez.z != 1.0 {
+        return 6;
+    }
+
+    if v3.vec3_len_sq(a) != 14.0 {
+        return 7;
+    }
+
+    v3.Vec3 mid = v3.vec3_lerp(v3.vec3_new(0.0, 0.0, 0.0), v3.vec3_new(2.0, 4.0, 6.0), 0.5);
+    if mid.x != 1.0 || mid.y != 2.0 || mid.z != 3.0 {
+        return 8;
+    }
+
+    col.Color c1 = col.color_rgb(1.0, 0.5, 0.0);
+    col.Color c2 = col.color_new(0.0, 0.5, 1.0, 0.5);
+    if c1.a != 1.0 || c2.a != 0.5 {
+        return 9;
+    }
+
+    col.Color csum = col.color_add(c1, c2);
+    if csum.r != 1.0 || csum.g != 1.0 || csum.b != 1.0 || csum.a != 1.5 {
+        return 10;
+    }
+
+    col.Color cclamped = col.color_clamp(col.color_scale(csum, 2.0));
+    if cclamped.r != 1.0 || cclamped.g != 1.0 || cclamped.b != 1.0 || cclamped.a != 1.0 {
+        return 11;
+    }
+
+    col.Color cneg = col.color_clamp(col.color_new(-0.5, 0.25, 1.5, -1.0));
+    if cneg.r != 0.0 || cneg.g != 0.25 || cneg.b != 1.0 || cneg.a != 0.0 {
+        return 12;
+    }
+
+    col.Color cmid = col.color_lerp(c1, c2, 0.5);
+    if cmid.r != 0.5 || cmid.g != 0.5 || cmid.b != 0.5 || cmid.a != 0.75 {
+        return 13;
+    }
+
+    return 42;
+}

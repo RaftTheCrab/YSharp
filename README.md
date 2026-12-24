@@ -2,7 +2,7 @@
 
 A general-purpose, compiled, low-level programming language with **C-style syntax, safety by default, no lifetime annotations, and AI-friendly tooling**.
 
-> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (106/106 tests passing: 45 pass, 61 fail).
+> **Status:** Early bootstrap (`ysc` in C++20 → C17). Phase 0 design is drafted and the Phase 1–2 core is largely implemented (107/107 tests passing: 46 pass, 61 fail).
 
 ## Why Y#?
 - **Familiar, simple syntax:** C-style code, braces required, no preprocessor, no macros, no implicit conversions.
@@ -19,7 +19,7 @@ python scripts\test.py
 `scripts\build.bat` produces `build\ysc.exe` (`/std:c++20 /W4`). Use it directly with:
 ```bat
 build\ysc.exe <input.ys> [-o <out.c>] [--json] [-h|--help]
-python tools\ysharp.py {check,build,run,format,lsp,inspect,ai-guide,test,explain,catalog-check}
+python tools\ysharp.py {check,build,run,cache,doc,format,lsp,inspect,ai-guide,test,explain,catalog-check}
 ```
 
 ## Current implementation status

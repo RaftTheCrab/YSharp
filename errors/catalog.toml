@@ -2,46 +2,128 @@
 # Single source of truth for `ysharp explain` and catalog validation.
 
 [E0101]
-title = "unexpected character"
+title = "unterminated string literal or block comment"
 category = "lexer"
-message = "The lexer encountered a character that is not valid in Y# source."
-fix = "Remove or replace the invalid character."
+message = "A string literal or `/* ... */` block comment was opened without a matching closing delimiter."
+fix = "Close the string literal with '\"' or the block comment with '*/'."
+bad = """
+int main() {
+    string s = "hello;
+    return 0;
+}
+"""
+good = """
+int main() {
+    string s = "hello";
+    return 0;
+}
+"""
 
 [E0102]
-title = "unterminated string literal"
+title = "unexpected character or unknown escape"
 category = "lexer"
-message = "A string literal started with '\"' without a matching closing quote."
-fix = "Close the string literal with '\"' before the end of the line."
+message = "The lexer encountered a character that is not valid in Y# source, or a string used an unknown escape sequence."
+fix = "Remove or replace the invalid character or escape sequence."
+bad = """
+int main() {
+    int x = @;
+    return x;
+}
+"""
+good = """
+int main() {
+    int x = 1;
+    return x;
+}
+"""
 
 [E0103]
 title = "missing expected token"
 category = "parser"
 message = "The parser expected a specific punctuation token or keyword (such as ';', ')', '}', or '->')."
 fix = "Insert the missing token at the reported location."
+bad = """
+int main() {
+    int x = 1
+    return x;
+}
+"""
+good = """
+int main() {
+    int x = 1;
+    return x;
+}
+"""
 
 [E0104]
 title = "unexpected declaration or import syntax"
 category = "parser"
 message = "Top-level syntax could not be parsed as a valid declaration or import."
 fix = "Check that top-level items are struct, enum, impl, const, import, or function declarations."
+bad = """
+return 1;
+"""
+good = """
+int main() {
+    return 1;
+}
+"""
 
 [E0106]
 title = "expected expression"
 category = "parser"
 message = "An expression was expected here, but the parser found an unexpected token."
 fix = "Provide a valid expression (literal, variable, call, or parenthesized expression)."
+bad = """
+int main() {
+    int x = ;
+    return x;
+}
+"""
+good = """
+int main() {
+    int x = 0;
+    return x;
+}
+"""
 
 [E0107]
 title = "invalid literal or numeric syntax"
 category = "parser"
 message = "A numeric or literal token could not be parsed cleanly."
 fix = "Fix the literal format or value range."
+bad = """
+int main() {
+    int x = 999999999999999999999999999;
+    return x;
+}
+"""
+good = """
+int main() {
+    int64 x = 999999999999;
+    return int(x);
+}
+"""
 
 [E0201]
 title = "type mismatch"
 category = "types"
 message = "An expression's type does not match what the operation, variable, argument, or return expects."
 fix = "Cast explicitly (for example, `float(x)` or `int64(x)`), or adjust the declared type."
+bad = """
+int main() {
+    int x = 1;
+    int64 y = x;
+    return int(y);
+}
+"""
+good = """
+int main() {
+    int x = 1;
+    int64 y = int64(x);
+    return int(y);
+}
+"""
 
 [E0202]
 title = "unchecked optional or fallible result"
@@ -49,18 +131,64 @@ rule = "S9"
 category = "types"
 message = "A `T?` or `T ! E` value cannot be used as `T` without handling `none` or error."
 fix = "Handle it with `expr else fallback`, `if opt |val|`, or `try expr` inside a fallible function."
+bad = """
+int main() {
+    int? maybe = none;
+    int x = maybe;
+    return x;
+}
+"""
+good = """
+int main() {
+    int? maybe = none;
+    int x = maybe else 0;
+    return x;
+}
+"""
 
 [E0203]
 title = "unknown symbol, member, or wrong arity"
 category = "types"
 message = "Referenced type, function, variable, field, method, or argument count does not exist or match."
 fix = "Check spelling, imports, and argument count."
+bad = """
+int add(int a, int b) {
+    return a + b;
+}
+int main() {
+    return add(1);
+}
+"""
+good = """
+int add(int a, int b) {
+    return a + b;
+}
+int main() {
+    return add(1, 2);
+}
+"""
 
 [E0204]
 title = "non-copy field in copy struct"
 category = "types"
 message = "A `copy struct` (or generic `copy struct` instantiation) contains a move-only field such as `string` or `List<T>`."
 fix = "Remove `copy` from the struct declaration, or use only copy-type fields."
+bad = """
+copy struct Label {
+    string text;
+}
+int main() {
+    return 0;
+}
+"""
+good = """
+struct Label {
+    string text;
+}
+int main() {
+    return 0;
+}
+"""
 
 [E0301]
 title = "use of moved value"
@@ -68,6 +196,26 @@ rule = "S2/S4"
 category = "ownership"
 message = "A value of a move type has already been moved by assignment, `take`, or return."
 fix = "Borrow the value instead of passing `take`, or avoid using the old binding after moving it."
+bad = """
+void consume(take string s) {
+}
+int main() {
+    string a = "hi";
+    consume(take a);
+    int n = int(a.len());
+    return n;
+}
+"""
+good = """
+void inspect(string s) {
+}
+int main() {
+    string a = "hi";
+    inspect(a);
+    int n = int(a.len());
+    return n;
+}
+"""
 
 [E0302]
 title = "call-site transfer mode mismatch"
@@ -75,6 +223,26 @@ rule = "S3"
 category = "ownership"
 message = "A call site did not match the callee's `borrow`, `mut`, or `take` parameter mode, or called a `mut` method on a non-place."
 fix = "Write `mut` or `take` at the call site to match the function signature."
+bad = """
+void inc(mut int x) {
+    x += 1;
+}
+int main() {
+    int a = 1;
+    inc(a);
+    return a;
+}
+"""
+good = """
+void inc(mut int x) {
+    x += 1;
+}
+int main() {
+    int a = 1;
+    inc(mut a);
+    return a;
+}
+"""
 
 [E0303]
 title = "overlapping borrow or invalidated reference"
@@ -82,6 +250,27 @@ rule = "S5"
 category = "ownership"
 message = "A root place has conflicting borrows (for example, `mut` + read, mutation during an active `for` loop, or using an arena-backed list after `reset`/`free`)."
 fix = "Separate conflicting borrows, finish iterating before mutating, or stop using the list after resetting its arena."
+bad = """
+int both(mut int a, int b) {
+    a += b;
+    return a;
+}
+int main() {
+    int x = 1;
+    return both(mut x, x);
+}
+"""
+good = """
+int both(mut int a, int b) {
+    a += b;
+    return a;
+}
+int main() {
+    int x = 1;
+    int y = x;
+    return both(mut x, y);
+}
+"""
 
 [E0304]
 title = "use of uninitialized variable"
@@ -89,6 +278,18 @@ rule = "S1"
 category = "ownership"
 message = "A local variable or const global is read before being initialized."
 fix = "Assign a value before reading it (or use `T?`, which defaults to `none`)."
+bad = """
+int main() {
+    int x;
+    return x;
+}
+"""
+good = """
+int main() {
+    int x = 0;
+    return x;
+}
+"""
 
 [E0305]
 title = "non-Send type passed across spawn"
@@ -96,6 +297,26 @@ rule = "S11"
 category = "concurrency"
 message = "`ptr<T>`, `Arena`, `Handle<T>`, and aggregates containing them cannot cross `spawn` thread boundaries."
 fix = "Pass owned `Send` data (primitives, `string`, `List<Send>`, or `Send` structs/enums)."
+bad = """
+int worker(ptr<int> p) {
+    return 0;
+}
+int main() {
+    int x = 1;
+    Task<int> t = spawn worker(&x);
+    return t.wait();
+}
+"""
+good = """
+int worker(int v) {
+    return v;
+}
+int main() {
+    int x = 1;
+    Task<int> t = spawn worker(x);
+    return t.wait();
+}
+"""
 
 [E0306]
 title = "escaping borrow or local address"
@@ -103,6 +324,24 @@ rule = "S6"
 category = "ownership"
 message = "Returning the address of a local variable would create a dangling pointer after the stack frame exits."
 fix = "Return the value by ownership instead of returning `&local`."
+bad = """
+ptr<int> dangling() {
+    int x = 1;
+    return &x;
+}
+int main() {
+    return 0;
+}
+"""
+good = """
+int owned() {
+    int x = 1;
+    return x;
+}
+int main() {
+    return owned();
+}
+"""
 
 [E0307]
 title = "mutable global variable"
@@ -110,12 +349,38 @@ rule = "S7"
 category = "ownership"
 message = "Top-level variables must be `const` to avoid hidden global mutable state."
 fix = "Declare the top-level binding as `const`, or move mutable state into a local variable."
+bad = """
+int counter = 0;
+int main() {
+    return counter;
+}
+"""
+good = """
+const int counter = 0;
+int main() {
+    return counter;
+}
+"""
 
 [E0308]
 title = "cannot mutate const binding"
 category = "ownership"
 message = "Attempted to reassign a `const` variable, mutate a `const` list/element, take the address of a `const`, or call a `mut` method on a `const` receiver."
 fix = "Remove `const` if mutation is intended, or use a read-only operation."
+bad = """
+int main() {
+    const int x = 1;
+    x = 2;
+    return x;
+}
+"""
+good = """
+int main() {
+    int x = 1;
+    x = 2;
+    return x;
+}
+"""
 
 [E0401]
 title = "non-exhaustive match"
@@ -123,6 +388,33 @@ rule = "S10"
 category = "control_flow"
 message = "A `match` statement does not cover every variant of the enum."
 fix = "Add arms for the missing variants or add a wildcard `_` arm."
+bad = """
+enum Dir {
+    Up,
+    Down,
+}
+int main() {
+    Dir d = Dir.Up;
+    match d {
+        Up => return 1;
+    }
+    return 0;
+}
+"""
+good = """
+enum Dir {
+    Up,
+    Down,
+}
+int main() {
+    Dir d = Dir.Up;
+    match d {
+        Up => return 1;
+        Down => return 2;
+    }
+    return 0;
+}
+"""
 
 [E0402]
 title = "static array index out of bounds"
@@ -130,6 +422,18 @@ rule = "S8"
 category = "control_flow"
 message = "A constant array index is negative or >= the fixed array length."
 fix = "Use an index in `0..len-1`."
+bad = """
+int main() {
+    int[2] arr = [1, 2];
+    return arr[2];
+}
+"""
+good = """
+int main() {
+    int[2] arr = [1, 2];
+    return arr[1];
+}
+"""
 
 [E0501]
 title = "pointer operation outside unsafe"
@@ -137,6 +441,22 @@ rule = "S12"
 category = "unsafe"
 message = "Dereferencing, indexing, or casting `ptr<T>` requires an enclosing `unsafe { ... }` block."
 fix = "Wrap the raw pointer operation inside `unsafe { ... }`."
+bad = """
+int main() {
+    int x = 1;
+    ptr<int> p = &x;
+    return *p;
+}
+"""
+good = """
+int main() {
+    int x = 1;
+    ptr<int> p = &x;
+    unsafe {
+        return *p;
+    }
+}
+"""
 
 [E0502]
 title = "C function call outside unsafe"
@@ -144,21 +464,72 @@ rule = "S12"
 category = "unsafe"
 message = "Calling an imported C function requires an enclosing `unsafe { ... }` block."
 fix = "Wrap the C call inside `unsafe { ... }`."
+bad_file = "tests/fail/36_import_c_outside_unsafe.ys"
+good_file = "tests/pass/25_import_c.ys"
+bad = """
+import c "native.h" as native;
+int main() {
+    return native.add(1, 2);
+}
+"""
+good = """
+import c "native.h" as native;
+int main() {
+    unsafe {
+        return native.add(1, 2);
+    }
+}
+"""
 
 [E0601]
 title = "circular module import"
 category = "modules"
 message = "Module imports must form a directed acyclic graph (DAG); a cycle was detected."
 fix = "Break the import cycle by moving shared declarations into a third module."
+bad_file = "tests/fail/43_module_cycle.ys"
+good_file = "tests/pass/27_modules.ys"
+bad = """
+// a.ys imports b.ys, and b.ys imports a.ys
+import b;
+"""
+good = """
+// shared.ys holds common items; a.ys and b.ys both import shared.ys
+import shared;
+"""
 
 [E0602]
 title = "private module member"
 category = "modules"
 message = "Top-level declarations are private to their module unless marked `pub`."
 fix = "Prefix the declaration with `pub` in the defining module."
+bad_file = "tests/fail/42_module_private.ys"
+good_file = "tests/pass/27_modules.ys"
+bad = """
+import mod_helper;
+int main() {
+    return mod_helper.secret();
+}
+"""
+good = """
+import mod_helper;
+int main() {
+    return mod_helper.public_fn();
+}
+"""
 
 [E0603]
 title = "module not found"
 category = "modules"
 message = "The imported `.ys` module file could not be found relative to the importing file."
 fix = "Verify the module path spelling and ensure the `.ys` file exists."
+bad = """
+import does_not_exist;
+int main() {
+    return 0;
+}
+"""
+good = """
+int main() {
+    return 0;
+}
+"""

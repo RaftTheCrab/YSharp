@@ -5,12 +5,15 @@ Compact reference generated from `errors/catalog.toml`.
 ## Commands
 - Build compiler: `scripts\build.bat` -> `build\ysc.exe`
 - Check file: `python tools\ysharp.py check <file.ys> --json`
-- Build & run: `python tools\ysharp.py run <file.ys>`
+- Build & run: `python tools\ysharp.py build|run <file.ys> [--release] [--json]`
+- Cache: `python tools\ysharp.py cache status|clean [--json]`
+- Docs & doc-tests: `python tools\ysharp.py doc <file.ys|dir> [-o out.html] [--json] [--test]`
 - Format: `python tools\ysharp.py format [--check] <file.ys|dir>`
 - Inspect API: `python tools\ysharp.py inspect <file.ys|dir> [--pub-only] [--json]`
 - Explain error: `python tools\ysharp.py explain <E####>`
+- Verify catalog: `python tools\ysharp.py catalog-check --verify-examples`
 - LSP server: `python tools\ysharp.py lsp`
-- Test suite: `python scripts\test.py`
+- Test suite: `python scripts\test.py` (or `python tools\ysharp.py test --doc [path]`)
 
 ## Core Syntax Reminders
 - Braces required on `if`/`else`/`while`/`for`/`match`; no semicolons omitted.
@@ -23,8 +26,8 @@ Compact reference generated from `errors/catalog.toml`.
 - C interop: `import c "header.h" [as alias];` (calls require `unsafe { ... }`).
 
 ## Error Codes
-- `E0101`: unexpected character — Remove or replace the invalid character.
-- `E0102`: unterminated string literal — Close the string literal with '"' before the end of the line.
+- `E0101`: unterminated string literal or block comment — Close the string literal with '"' or the block comment with '*/'.
+- `E0102`: unexpected character or unknown escape — Remove or replace the invalid character or escape sequence.
 - `E0103`: missing expected token — Insert the missing token at the reported location.
 - `E0104`: unexpected declaration or import syntax — Check that top-level items are struct, enum, impl, const, import, or function declarations.
 - `E0106`: expected expression — Provide a valid expression (literal, variable, call, or parenthesized expression).
