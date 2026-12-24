@@ -278,6 +278,48 @@ def test_new_project() -> None:
         assert dup.returncode != 0
 
 
+def test_mcp_server() -> None:
+    proc = subprocess.Popen(YSHARP + ["mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert proc.stdin is not None and proc.stdout is not None
+
+    def rpc(obj: dict) -> dict:
+        proc.stdin.write(json.dumps(obj) + "\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        assert line, "MCP server closed stdout"
+        return json.loads(line)
+
+    try:
+        init = rpc({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}})
+        assert init["result"]["serverInfo"]["name"] == "ysharp"
+        tools = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        names = {t["name"] for t in tools["result"]["tools"]}
+        assert {"ys_check", "ys_test", "ys_inspect", "ys_explain", "ys_format"} <= names
+
+        r = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ys_explain", "arguments": {"code": "E0301"}}})
+        assert not r["result"]["isError"]
+        assert json.loads(r["result"]["content"][0]["text"])["code"] == "E0301"
+
+        with build_cache.scratch_dir(ROOT / "build") as tmp:
+            ok = tmp / "ok.ys"
+            ok.write_text("int main() {\n    return 0;\n}\n", encoding="utf-8")
+            r = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "ys_check", "arguments": {"file": str(ok)}}})
+            assert not r["result"]["isError"]
+            assert json.loads(r["result"]["content"][0]["text"])["status"] == "ok"
+
+        r = rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "ys_test", "arguments": {"filter": "41_interface_self"}}})
+        data = json.loads(r["result"]["content"][0]["text"])
+        assert data["passed"] == 1 and data["failed"] == 0
+
+        res = rpc({"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {"uri": "ysharp://ai-guide"}})
+        assert "Y# (YSharp) AI Quick Guide" in res["result"]["contents"][0]["text"]
+        bad = rpc({"jsonrpc": "2.0", "id": 7, "method": "no/such/method"})
+        assert bad["error"]["code"] == -32601
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=20)
+
+
 def main() -> int:
     tests = [
         test_catalog_and_explain,
@@ -288,6 +330,7 @@ def main() -> int:
         test_build_cache_and_gc,
         test_doc_tool,
         test_new_project,
+        test_mcp_server,
     ]
     for fn in tests:
         fn()

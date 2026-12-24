@@ -4,6 +4,8 @@ Compact reference generated from `errors/catalog.toml`.
 
 ## Commands
 - New project: `python tools\ysharp.py new <name> [--template cli|window|game2d]`
+- MCP server: `python tools\ysharp.py mcp` (stdio JSON-RPC; tools ys_check, ys_test, ys_inspect, ys_explain, ys_format)
+- Doc index: `python tools\ysharp.py doc-index [paths...]`
 - Build compiler: `scripts\build.bat` -> `build\ysc.exe`
 - Check file: `python tools\ysharp.py check <file.ys> --json`
 - Build & run: `python tools\ysharp.py build|run <file.ys> [--release] [--json]`

@@ -308,6 +308,22 @@ def cmd_lsp(_: argparse.Namespace) -> int:
     return subprocess.run([sys.executable, str(ROOT / "tools" / "yslsp.py")], cwd=ROOT).returncode
 
 
+def doc_index_json(targets: list[str] | None = None) -> str:
+    items = []
+    for raw in targets or ["stdlib"]:
+        items.extend(collect_docs(Path(raw), ROOT))
+    return render_json(items)
+
+
+def cmd_doc_index(args: argparse.Namespace) -> int:
+    sys.stdout.write(doc_index_json(args.paths))
+    return 0
+
+
+def cmd_mcp(_: argparse.Namespace) -> int:
+    return subprocess.run([sys.executable, str(ROOT / "tools" / "ysmcp.py")]).returncode
+
+
 def cmd_inspect(args: argparse.Namespace) -> int:
     target = Path(args.path)
     files = sorted(target.rglob("*.ys")) if target.is_dir() else [target]
@@ -355,6 +371,8 @@ def ai_guide_text() -> str:
         "",
         "## Commands",
         "- New project: `python tools\\ysharp.py new <name> [--template cli|window|game2d]`",
+        "- MCP server: `python tools\\ysharp.py mcp` (stdio JSON-RPC; tools ys_check, ys_test, ys_inspect, ys_explain, ys_format)",
+        "- Doc index: `python tools\\ysharp.py doc-index [paths...]`",
         "- Build compiler: `scripts\\build.bat` -> `build\\ysc.exe`",
         "- Check file: `python tools\\ysharp.py check <file.ys> --json`",
         "- Build & run: `python tools\\ysharp.py build|run <file.ys> [--release] [--json]`",
@@ -469,7 +487,12 @@ def cmd_test(args: argparse.Namespace) -> int:
         passed, failed = run_doc_tests(items, YSC, ROOT)
         print(f"\n{passed} doc test(s) passed, {failed} failed")
         return 0 if failed == 0 else 1
-    return subprocess.run([sys.executable, str(ROOT / "scripts" / "test.py")], cwd=ROOT).returncode
+    cmd = [sys.executable, str(ROOT / "scripts" / "test.py")]
+    if args.json:
+        cmd.append("--json")
+    if args.filter:
+        cmd.extend(["--filter", args.filter])
+    return subprocess.run(cmd, cwd=ROOT).returncode
 
 
 def cmd_explain(args: argparse.Namespace) -> int:
@@ -479,6 +502,9 @@ def cmd_explain(args: argparse.Namespace) -> int:
         print(f"Unknown error code: {code}", file=sys.stderr)
         return 1
     entry = data[code]
+    if args.json:
+        print(json.dumps({"code": code, **entry}, indent=2))
+        return 0
     print(f"{code}: {entry['title']}")
     if "rule" in entry:
         print(f"Rule: {entry['rule']}")
@@ -629,12 +655,22 @@ def main() -> int:
     p_doc.set_defaults(func=cmd_doc)
 
     p_test = sub.add_parser("test", help="Run the full Y# pass/fail test suite (or --doc)")
+    p_test.add_argument("--json", action="store_true", help="Emit JSON results on stdout")
+    p_test.add_argument("--filter", help="Only run tests whose path contains this text")
     p_test.add_argument("--doc", action="store_true", help="Run fenced code blocks in /// doc comments")
     p_test.add_argument("doc_path", nargs="?", default="stdlib")
     p_test.set_defaults(func=cmd_test)
 
     p_explain = sub.add_parser("explain", help="Explain a Y# error code (e.g. E0301)")
     p_explain.add_argument("code")
+    p_explain.add_argument("--json", action="store_true")
+
+    p_docidx = sub.add_parser("doc-index", help="Emit the /// doc-comment index as JSON")
+    p_docidx.add_argument("paths", nargs="*", help="Files or directories (default: stdlib)")
+    p_docidx.set_defaults(func=cmd_doc_index)
+
+    p_mcp = sub.add_parser("mcp", help="Run the stdio MCP server for AI IDEs")
+    p_mcp.set_defaults(func=cmd_mcp)
     p_explain.set_defaults(func=cmd_explain)
 
     p_cat = sub.add_parser("catalog-check", help="Verify all emitted error codes are in errors/catalog.toml")
