@@ -935,6 +935,7 @@ private:
                         return;
                     }
                     s.array_len = v->array_len;
+                    s.type = v->type;
                     std::string it = check_expr(*s.index_expr, "int");
                     if (!it.empty() && !is_int_type(it)) {
                         diags_.error("E0201", s.index_expr->span, "array index must be an integer");
@@ -954,6 +955,7 @@ private:
                     }
                     std::string et = check_expr(*s.expr, f->type);
                     check_assignable(*s.expr, et, f->type, s.span, "type mismatch");
+                    s.type = f->type;
                     maybe_move_from_expr(*s.expr, f->type);
                     return;
                 }

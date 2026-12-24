@@ -3,6 +3,7 @@
 Compact reference generated from `errors/catalog.toml`.
 
 ## Commands
+- New project: `python tools\ysharp.py new <name> [--template cli|window|game2d]`
 - Build compiler: `scripts\build.bat` -> `build\ysc.exe`
 - Check file: `python tools\ysharp.py check <file.ys> --json`
 - Build & run: `python tools\ysharp.py build|run <file.ys> [--release] [--json]`

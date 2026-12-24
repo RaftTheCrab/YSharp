@@ -1,0 +1,24 @@
+// {{name}} - 2D game starter: fixed-step movement loop.
+
+copy struct Body {
+    float x;
+    float y;
+    float vx;
+    float vy;
+}
+
+void tick(mut Body b) {
+    b.x += b.vx;
+    b.y += b.vy;
+}
+
+int main() {
+    Body player = { x: 0.0, y: 0.0, vx: 1.5, vy: 0.5 };
+    int frames = 4;
+    for frame in 1..frames + 1 {
+        tick(mut player);
+        println(player.x);
+        println(player.y);
+    }
+    return 0;
+}

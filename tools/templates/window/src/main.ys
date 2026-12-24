@@ -1,0 +1,56 @@
+// {{name}} - window app starter: state, events, and a main loop.
+
+copy struct Window {
+    int width;
+    int height;
+    int frame;
+    bool open;
+}
+
+copy enum Event {
+    Tick,
+    Resize(int width, int height),
+    Close,
+}
+
+impl Window {
+    Window new(int width, int height) {
+        return { width: width, height: height, frame: 0, open: true };
+    }
+
+    void apply(mut self, Event e) {
+        match e {
+            Tick => {
+                self.frame += 1;
+            }
+            Resize(w, h) => {
+                self.width = w;
+                self.height = h;
+            }
+            Close => {
+                self.open = false;
+            }
+        }
+    }
+}
+
+int main() {
+    Window win = Window.new(1280, 720);
+    for i in 0..4 {
+        if i == 2 {
+            win.apply(Event.Resize(1920, 1080));
+        } else {
+            win.apply(Event.Tick);
+        }
+    }
+    println("frame:");
+    println(win.frame);
+    println("size:");
+    println(win.width);
+    println(win.height);
+    win.apply(Event.Close);
+    if !win.open {
+        return 0;
+    }
+    return 1;
+}

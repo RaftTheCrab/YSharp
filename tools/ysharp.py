@@ -27,6 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 YSC = BUILD / "ysc.exe"
 CATALOG = ROOT / "errors" / "catalog.toml"
+TEMPLATES = ROOT / "tools" / "templates"
+TEMPLATE_NAMES = ("cli", "game2d", "window")
 VCVARS = r"C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 
 
@@ -344,7 +346,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_ai_guide(args: argparse.Namespace) -> int:
+def ai_guide_text() -> str:
     data = tomllib.loads(CATALOG.read_text(encoding="utf-8"))
     lines = [
         "# Y# (YSharp) AI Quick Guide",
@@ -352,6 +354,7 @@ def cmd_ai_guide(args: argparse.Namespace) -> int:
         "Compact reference generated from `errors/catalog.toml`.",
         "",
         "## Commands",
+        "- New project: `python tools\\ysharp.py new <name> [--template cli|window|game2d]`",
         "- Build compiler: `scripts\\build.bat` -> `build\\ysc.exe`",
         "- Check file: `python tools\\ysharp.py check <file.ys> --json`",
         "- Build & run: `python tools\\ysharp.py build|run <file.ys> [--release] [--json]`",
@@ -380,12 +383,59 @@ def cmd_ai_guide(args: argparse.Namespace) -> int:
         e = data[code]
         rule = f" ({e['rule']})" if "rule" in e else ""
         lines.append(f"- `{code}`{rule}: {e['title']} — {e['fix']}")
-    out_text = "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n"
+
+
+def cmd_ai_guide(args: argparse.Namespace) -> int:
+    out_text = ai_guide_text()
     if args.output:
         Path(args.output).write_text(out_text, encoding="utf-8", newline="\n")
         print(f"wrote {args.output}")
     else:
         print(out_text, end="")
+    return 0
+
+
+def cmd_new(args: argparse.Namespace) -> int:
+    name = args.name
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", name):
+        print(f"invalid project name: {name!r}", file=sys.stderr)
+        return 1
+    tdir = TEMPLATES / args.template
+    if not tdir.is_dir():
+        print(f"unknown template: {args.template}", file=sys.stderr)
+        return 1
+    parent = Path(args.dir) if args.dir else Path.cwd()
+    target = parent / name
+    if target.exists():
+        print(f"refusing to overwrite existing path: {target}", file=sys.stderr)
+        return 1
+    files: dict[str, str] = {}
+    for src in sorted(tdir.rglob("*")):
+        if src.is_file():
+            rel = src.relative_to(tdir).as_posix()
+            text = src.read_text(encoding="utf-8")
+            files[rel] = text.replace("{{name}}", name).replace("{{template}}", args.template)
+    files["project.ysp"] = (
+        f"name: {name}\n"
+        "version: 0.1.0\n"
+        f"template: {args.template}\n"
+        "entry: src/main.ys\n"
+    )
+    files[".gitignore"] = "build/\nout/\n.ysharp/\n"
+    files["AI_GUIDE.md"] = ai_guide_text()
+    for rel, text in files.items():
+        dst = target / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(text, encoding="utf-8", newline="\n")
+    print(f"Created {target} ({args.template} template)")
+    for rel in sorted(files):
+        print(f"  {rel}")
+    try:
+        shown = target.relative_to(Path.cwd()).as_posix()
+    except ValueError:
+        shown = target.as_posix()
+    print(f"Next: python tools/ysharp.py run {shown}/src/main.ys")
     return 0
 
 
@@ -536,6 +586,12 @@ def main() -> int:
     p_build.add_argument("--json", action="store_true", help="Emit JSON build unit summary")
     p_build.add_argument("--no-cache", action="store_true", help="Bypass .ysharp/cache/")
     p_build.set_defaults(func=cmd_build)
+
+    p_new = sub.add_parser("new", help="Create a runnable Y# project from a template")
+    p_new.add_argument("name")
+    p_new.add_argument("--template", choices=TEMPLATE_NAMES, default="cli")
+    p_new.add_argument("--dir", help="Parent directory (default: current directory)")
+    p_new.set_defaults(func=cmd_new)
 
     p_run = sub.add_parser("run", help="Compile and run a .ys file (incremental cache)")
     p_run.add_argument("file")

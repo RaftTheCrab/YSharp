@@ -261,6 +261,23 @@ def test_doc_tool() -> None:
     assert any(it["name"] == "vec3_add" for it in sdata["items"])
 
 
+def test_new_project() -> None:
+    with build_cache.scratch_dir(ROOT / "build") as tmp:
+        for template, expect in (("cli", b"Hello from demo_cli!"), ("window", b"1920"), ("game2d", b"1.5")):
+            name = f"demo_{template}"
+            r = run(YSHARP + ["new", name, "--template", template, "--dir", str(tmp)])
+            assert r.returncode == 0, r.stderr.decode()
+            proj = tmp / name
+            assert (proj / "project.ysp").exists()
+            assert (proj / "AI_GUIDE.md").exists()
+            assert (proj / "src" / "main.ys").exists()
+            rr = run(YSHARP + ["run", str(proj / "src" / "main.ys")])
+            assert rr.returncode == 0, rr.stdout.decode() + rr.stderr.decode()
+            assert expect in rr.stdout
+        dup = run(YSHARP + ["new", "demo_cli", "--dir", str(tmp)])
+        assert dup.returncode != 0
+
+
 def main() -> int:
     tests = [
         test_catalog_and_explain,
@@ -270,6 +287,7 @@ def main() -> int:
         test_vscode_json,
         test_build_cache_and_gc,
         test_doc_tool,
+        test_new_project,
     ]
     for fn in tests:
         fn()
