@@ -7,9 +7,10 @@ import json
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from urllib.parse import unquote, urlparse
+
+from build_cache import scratch_dir
 
 ROOT = Path(__file__).resolve().parent.parent
 YSC = ROOT / "build" / "ysc.exe"
@@ -53,9 +54,9 @@ def check_document(uri: str, text: str) -> list[dict]:
     if not YSC.exists():
         return []
     path = uri_to_path(uri)
-    with tempfile.TemporaryDirectory() as td:
-        tmp_ys = Path(td) / (path.name or "buffer.ys")
-        tmp_c = Path(td) / "out.c"
+    with scratch_dir(ROOT / "build") as tmp:
+        tmp_ys = tmp / (path.name or "buffer.ys")
+        tmp_c = tmp / "out.c"
         tmp_ys.write_text(text, encoding="utf-8")
         r = subprocess.run(
             [str(YSC), str(tmp_ys), "-o", str(tmp_c), "--json"],

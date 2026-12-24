@@ -4,7 +4,6 @@
 import json
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 
@@ -147,8 +146,7 @@ def test_build_cache_and_gc() -> None:
     assert build_cache.extract_pub_interface(src_a) == build_cache.extract_pub_interface(src_b)
     assert build_cache.extract_pub_interface(src_a) != build_cache.extract_pub_interface(src_c)
 
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
+    with build_cache.scratch_dir(ROOT / "build") as tmp:
         cache_dir = tmp / "cache"
         cache = build_cache.BuildCache(tmp, cache_dir=cache_dir)
         cfg = build_cache.CacheConfig(max_mb=0.001, max_age_days=14, auto_clean=True)
@@ -229,8 +227,8 @@ def test_build_cache_and_gc() -> None:
 
 
 def test_doc_tool() -> None:
-    with tempfile.TemporaryDirectory() as td:
-        sample = Path(td) / "sample.ys"
+    with build_cache.scratch_dir(ROOT / "build") as tmp:
+        sample = tmp / "sample.ys"
         sample.write_text(
             "/// Adds two ints.\n"
             "/// ```ys\n"

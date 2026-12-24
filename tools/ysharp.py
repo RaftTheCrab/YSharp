@@ -7,7 +7,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import tomllib
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from build_cache import (
     discover_module_graph,
     load_config,
     run_atomic,
+    scratch_dir,
     sha256_file,
     target_triple,
     unit_filename,
@@ -482,8 +482,7 @@ def cmd_catalog_check(args: argparse.Namespace) -> int:
             return 1
         BUILD.mkdir(exist_ok=True)
         failures: list[str] = []
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
+        with scratch_dir(BUILD) as tmp:
             for code in sorted(catalog_codes):
                 entry = data[code]
                 if "bad_file" in entry:

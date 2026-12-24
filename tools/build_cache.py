@@ -11,9 +11,10 @@ import re
 import shutil
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 CACHE_SCHEMA = 1
 DEFAULT_MAX_MB = 1024
@@ -40,6 +41,22 @@ class ModuleNode:
     pub_hash: str
     ys_deps: list[Path]
     c_deps: list[Path]
+
+
+@contextmanager
+def scratch_dir(root: Path) -> Iterator[Path]:
+    """Writable per-run scratch directory under root, removed on exit.
+
+    Avoids tempfile.mkdtemp, whose 0o700 mode can make the directory unreadable
+    on Windows setups that enforce the mode as an ACL.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / f"tmp-{os.getpid()}-{time.time_ns()}"
+    path.mkdir()
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def sha256_bytes(data: bytes) -> str:

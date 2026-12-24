@@ -7,9 +7,10 @@ import html
 import json
 import re
 import subprocess
-import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from build_cache import scratch_dir
 
 _DECL_RE = re.compile(
     r"^(pub\s+)(?:copy\s+)?(?:const\s+)?"
@@ -131,8 +132,7 @@ def render_json(items: list[DocItem]) -> str:
 def run_doc_tests(items: list[DocItem], ysc: Path, root: Path) -> tuple[int, int]:
     passed = 0
     failed = 0
-    with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
+    with scratch_dir(root / "build") as tmp:
         for it in items:
             for idx, code in enumerate(it.examples, start=1):
                 src = tmp / f"{it.name}_{idx}.ys"
